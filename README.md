@@ -1,6 +1,6 @@
 # Machine learning aplicado a la ciencia política y las políticas públicas
 
-Materiales del curso de pregrado de Ciencia Política, PUCP, 2027-1.
+Materiales del curso Temas en Política Comparada 4 - Machine learning aplicado a la ciencia política y las políticas públicas, especialidad de Ciencia Política y Gobierno PUCP, 2027-1.
 Profesor: Alexander Benites
 
 El curso parte de la diferencia entre explicar y predecir. Al terminar, las y los estudiantes deben poder formular un problema de predicción relevante para una decisión pública y evaluar críticamente uno ajeno. Las prácticas se hacen en R.
@@ -8,7 +8,8 @@ El curso parte de la diferencia entre explicar y predecir. Al terminar, las y lo
 ## Contenido
 
 - `silabo/`: sílabo del curso
-- `diapositivas/`: diapositivas por semana, hechas en Quarto
+- `diapositivas/`: diapositivas por semana, en PDF
+- `fuente/`: archivos de Quarto con los que se hacen las diapositivas
 - `practicas/`: scripts de R con espacios por completar
 - `datos/`: datos usados en las prácticas
 

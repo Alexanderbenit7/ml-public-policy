@@ -1,0 +1,6 @@
+# Los .qmd viven aquí. Al renderizar, el PDF sale en la carpeta diapositivas/
+project:
+  output-dir: ../diapositivas
+  render:
+    - "s*.qmd"
+  post-render: ordenar.R

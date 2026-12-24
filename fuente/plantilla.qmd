@@ -1,0 +1,111 @@
+---
+title: "[COMPLETAR: título de la clase]"
+subtitle: "Semana [COMPLETAR], semestre 2027-1"
+author: "Alexander Benites"
+institute: "Pontificia Universidad Católica del Perú"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Texto y definición
+
+[COMPLETAR: una idea en una o dos líneas.]
+
+- **Primer concepto:** [COMPLETAR]
+- **Segundo concepto:** [COMPLETAR]
+
+\definicion{Término}{Texto de la definición.}
+
+\nota{Lectura: [COMPLETAR].}
+
+::: notes
+Notas del orador: no aparecen en el PDF.
+:::
+
+## Ecuación
+
+Para una observación nueva $x_0$:
+
+$$
+E\big[(y_0 - \hat{f}(x_0))^2\big] = \text{Var}\big(\hat{f}(x_0)\big) + \big[\text{Sesgo}\big(\hat{f}(x_0)\big)\big]^2 + \text{Var}(\varepsilon)
+$$
+
+- **Varianza:** [COMPLETAR]
+- **Sesgo:** [COMPLETAR]
+
+\nota{James et al. (2021), ecuación 2.7.}
+
+## Imagen
+
+![[COMPLETAR: título y fuente de la imagen]](img/ejemplo.png){height=60%}
+
+## Gráfico hecho en R
+
+```{r}
+#| fig-width: 7.5
+#| fig-height: 2.8
+#| fig-cap: "[COMPLETAR: título]. Datos simulados."
+library(ggplot2)
+set.seed(2027)
+x <- runif(80, -3, 3)
+datos <- data.frame(x, y = sin(x) + rnorm(80, sd = 0.4))
+
+ggplot(datos, aes(x, y)) +
+  geom_point(colour = "#4A8FD6", size = 1.8) +
+  geom_smooth(method = "lm", formula = y ~ poly(x, 3), se = FALSE,
+              colour = "#17375E", linewidth = 0.9) +
+  labs(x = "Variable predictora", y = "Variable a predecir") +
+  theme_classic(base_size = 12, base_family = "serif")
+```
+
+## Tabla
+
+| **Datos** | **Problema** | **Alternativa** |
+|:----------------------|:------------------------------|:------------------------------|
+| [COMPLETAR] | [COMPLETAR] | [COMPLETAR] |
+| [COMPLETAR] | [COMPLETAR] | [COMPLETAR] |
+| [COMPLETAR] | [COMPLETAR] | [COMPLETAR] |
+
+\nota{Lectura: [COMPLETAR].}
+
+## Dos columnas
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+**Explicar**
+
+- [COMPLETAR]
+- [COMPLETAR]
+:::
+
+::: {.column width="48%"}
+**Predecir**
+
+- [COMPLETAR]
+- [COMPLETAR]
+:::
+::::
+
+## Código de R
+
+```{r}
+#| echo: true
+set.seed(2027)                       # mismo resultado siempre
+filas         <- sample(80, 56)      # 70 % para entrenar
+entrenamiento <- datos[filas, ]
+prueba        <- datos[-filas, ]
+
+modelo <- lm(y ~ poly(x, 3), data = entrenamiento)
+mean((prueba$y - predict(modelo, prueba))^2)   # error de prueba
+```

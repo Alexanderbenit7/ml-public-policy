@@ -1,0 +1,548 @@
+---
+title: "Fundamentos de Machine Learning"
+subtitle: "Semana 3, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- Objetivo de la sesión
+- ¿Qué es machine learning?
+- La diferencia entre predicción e inferencia
+- El *trade-off* sesgo--varianza
+- Evaluación fuera de la muestra y métodos de *resampling*
+- Cierre
+
+\nota{Lecturas recomendadas: Cranmer y Desmarais (2017); James et al. (2021); Neunhoeffer y Sternberg (2019).}
+
+::: notes
+Tiempos sugeridos (150 min): bloque 1, qué es ML, 35 min; bloque 2, aprender bien, 30 min; pausa, 10 min; bloque 3, sesgo y varianza, 25 min; bloque 4, evaluación y caso ENAHO, 45 min; cierre, 5 min.
+:::
+
+```{r}
+#| include: false
+# Preparación común de los gráficos. Todos los datos de esta clase son simulados.
+library(ggplot2)
+options(OutDec = ",")                      # coma decimal
+theme_set(theme_classic(base_size = 11, base_family = "serif") +
+            theme(strip.background = element_blank(),
+                  strip.text = element_text(colour = "#17375E", size = 11),
+                  legend.position = "none"))
+
+f <- function(x) sin(1.2 * x)              # señal: la conocemos porque simulamos
+x <- seq(0, 5, length.out = 24)
+malla <- data.frame(x = seq(0, 5, length.out = 300))
+```
+
+## Objetivos de la sesión
+
+- Comprender el marco general de *machine learning*.
+- Distinguir entre el error en el set de entrenamiento y el error en el set de evaluación.
+- Conocer el *trade-off* entre sesgo y varianza.
+- Introducir las técnicas más relevantes de validación de modelos (*resampling*).
+
+\definicion{La pregunta de hoy}{¿Cómo sabemos si un modelo aprendió algo que sirve para casos que todavía no hemos visto?}
+
+## Del fenómeno a la base de datos
+
+Una base de datos no es el fenómeno. Es **una realización** de él, medida con las variables que elegimos.
+
+| **Paso** | **Ejemplo: pobreza** | **Ejemplo: deserción escolar** |
+|:-----------------|:-----------------------------|:-----------------------------|
+| Fenómeno | Condiciones de vida de los hogares | Trayectorias escolares |
+| Operacionalización | Gasto per cápita del hogar | No matricularse al año siguiente |
+| Base de datos | Hogares encuestados en un año | Estudiantes matriculados en un año |
+
+Con otra muestra, el mismo proceso habría producido **otros datos**.
+
+::: notes
+Conectar con lo que ya saben de metodología: concepto, operacionalización, indicador. Preguntar qué se pierde en cada paso. La idea que sigue es que en esos datos hay algo que se repetiría en otra muestra y algo que no.
+:::
+
+## Señal y ruido
+
+$$
+Y = \underbrace{f(X)}_{\text{señal}} + \underbrace{\varepsilon}_{\text{ruido}}
+$$
+
+- $Y$ es la variable de respuesta y $X$ son los predictores.
+- $f$ es la parte sistemática del proceso generador de datos (PGD). **No la observamos.**
+- $\varepsilon$ es el error irreducible: azar, pero también lo que **no medimos o medimos mal**.
+
+Modelar es usar los datos disponibles para construir una $\hat{f}$ que se aproxime a $f$.
+
+\nota{James et al. (2021), cap. 2. Sobre el ruido como variables no medidas: Breiman (2001), p. 204.}
+
+::: notes
+Precisión: el PGD es el proceso completo, f(X) más el error. f es solo su parte sistemática. El error es irreducible dadas esas variables: con mejores variables o mejor medición, parte de ese ruido pasaría a ser señal. Una mala operacionalización tiene un costo predictivo.
+:::
+
+## Dos culturas para modelar
+
+Entre $X$ y $Y$ hay una caja negra: la naturaleza, o la sociedad. ¿Qué hacemos con ella?
+
+| | **Modelar los datos** | **Modelar con algoritmos** |
+|:---------------|:-----------------------------|:-----------------------------|
+| La caja negra | Se asume un modelo de cómo se generan los datos | Se trata como compleja y desconocida |
+| Qué se busca | Estimar e interpretar parámetros | Una función que prediga bien $Y$ |
+| Cómo se valida | Bondad de ajuste y residuos | Capacidad predictiva en datos nuevos |
+
+\nota{Elaboración propia a partir de Breiman (2001), pp. 199 y 205.}
+
+::: notes
+Es un repaso de la semana 1. Breiman no rechaza los modelos de datos: critica usarlos como única herramienta. Conviene mencionar la respuesta de Cox en el mismo número: sin una idea del proceso, predecir en condiciones distintas a las de los datos es más riesgoso.
+:::
+
+## La misma regresión, dos preguntas
+
+$$
+\hat{Y} = \hat{\beta}_0 + \hat{\beta}_1 X_1 + \dots + \hat{\beta}_p X_p
+$$
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+**Inferencia: miro** $\hat{\beta}$
+
+- ¿Cómo se relaciona $X_1$ con $Y$?
+- Importan el signo, el tamaño y la incertidumbre del coeficiente.
+:::
+
+::: {.column width="48%"}
+**Predicción: miro** $\hat{Y}$
+
+- ¿Qué valor de $Y$ espero para este caso?
+- Importa cuánto me equivoco en casos nuevos.
+:::
+::::
+
+\medskip
+
+Un coeficiente significativo puede predecir mal. Y un modelo que predice bien **no convierte sus coeficientes en efectos causales**.
+
+::: notes
+Esta es la primera idea central. No es que los coeficientes no importen: responden otra pregunta. En ML nos interesa menos la relación entre cada X e Y, y más acertar en Y. Ejercicio rápido: dar tres preguntas de política y que digan si son de coeficiente o de predicción.
+:::
+
+## Dos tareas de predicción
+
+En el aprendizaje **supervisado** entrenamos con casos cuya $Y$ ya conocemos.
+
+| | **Regresión** | **Clasificación** |
+|:-----------------|:-----------------------------|:-----------------------------|
+| $Y$ es | Una cantidad | Una categoría |
+| Ejemplo | Gasto per cápita de un hogar | Si un estudiante deserta o no |
+| Error habitual | Error cuadrático medio | % de casos mal clasificados |
+
+$$
+\text{MSE} = \frac{1}{n}\sum_{i=1}^{n}\big(y_i - \hat{f}(x_i)\big)^2
+$$
+
+\nota{MSE: error cuadrático medio. James et al. (2021), cap. 2. Más métricas en la semana 4.}
+
+## ¿Ejemplos?
+
+| **Problema** | $Y$: **qué se predice** | **Decisión que informa** |
+|:-----------------------|:---------------------------|:---------------------------|
+| Programas sociales | Gasto per cápita del hogar | A quién transferir |
+| Deserción escolar | Si deja la escuela | A quién acompañar |
+| Ausentismo electoral | % de ausentes por distrito | Dónde informar más |
+| Obras públicas | Si la obra se paraliza | Qué obras supervisar |
+| Votos en el Congreso | Bancada del congresista | Ninguna: sirve para medir |
+| Anemia infantil | Si un niño tendrá anemia | Qué hogares visitar |
+| Incendios forestales | Si habrá uno en el distrito | Dónde ubicar brigadas |
+
+**¿Otros ejemplos?** ¿Qué es $Y$? ¿Quién usaría la predicción? ¿Qué haría distinto con ella?
+
+::: notes
+Los cinco primeros son casos o ejercicios del curso; obras y Congreso son tentativos. Anemia e incendios son ejemplos para discutir. El caso del Congreso es distinto: la bancada ya se conoce, así que la predicción sirve para medir, por ejemplo, cohesión.
+:::
+
+## ¿Qué significa aprender bien?
+
+```{r}
+#| fig-width: 7.5
+#| fig-height: 1.8
+set.seed(2027)
+muestra_a <- data.frame(x, y = f(x) + rnorm(length(x), sd = 0.45))
+flexible  <- lm(y ~ poly(x, 15), data = muestra_a)
+
+ggplot(muestra_a, aes(x, y)) +
+  geom_line(data = transform(malla, y = predict(flexible, malla)),
+            colour = "#17375E", linewidth = 0.8) +
+  geom_point(colour = "#4A8FD6", size = 2) +
+  coord_cartesian(ylim = c(-2.2, 2.2)) +
+  labs(x = "X", y = "Y")
+```
+
+Si la línea es nuestra $\hat{f}$, ¿dirían que es un buen modelo?
+
+**¿Un modelo es bueno porque se ajusta bien a los datos?**
+
+\nota{Datos simulados. La línea es un polinomio de grado 15. El grado es la mayor potencia de $X$: el grado 1 es una recta, el 2 agrega $X^2$, el 3 agrega $X^3$. A mayor grado, la curva puede hacer más giros y el modelo es más flexible.}
+
+::: notes
+Dejar que respondan antes de avanzar. Pedir que dibujen en el aire la curva que ellos trazarían.
+:::
+
+## Ni muy simple ni muy flexible
+
+```{r}
+#| fig-width: 8
+#| fig-height: 2.15
+grados  <- c(1, 4, 15)
+nombres <- c("Subajuste", "Ajuste adecuado", "Sobreajuste")
+
+curvas <- do.call(rbind, lapply(1:3, function(i) {
+  m <- lm(y ~ poly(x, grados[i]), data = muestra_a)
+  data.frame(malla, y = predict(m, malla), panel = nombres[i])
+}))
+curvas$panel <- factor(curvas$panel, levels = nombres)
+
+ggplot(curvas, aes(x, y)) +
+  geom_point(data = muestra_a, colour = "#4A8FD6", size = 1.4) +
+  geom_line(colour = "#17375E", linewidth = 0.8) +
+  facet_wrap(~ panel) +
+  coord_cartesian(ylim = c(-2.2, 2.2)) +
+  labs(x = "X", y = "Y")
+```
+
+- **Subajuste** (*underfitting*): el modelo es demasiado rígido y no capta la señal.
+- **Sobreajuste** (*overfitting*): el modelo es tan flexible que también absorbe el ruido. Memoriza, no aprende.
+
+\nota{Datos simulados. Polinomios de grado 1, 4 y 15 estimados con OLS sobre los mismos datos.}
+
+## Cómo se reconocen
+
+| | **Error de entrenamiento** | **Error en datos nuevos** |
+|:-----------------------|:--------------------------|:--------------------------|
+| Subajuste | Alto | Alto |
+| Ajuste adecuado | Bajo | Bajo |
+| Sobreajuste | Muy bajo | Alto |
+
+\medskip
+
+Mirando solo el error de entrenamiento, el sobreajuste **parece el mejor modelo**.
+
+\definicion{Generalización}{Capacidad de un modelo de predecir bien casos que no usó para entrenarse. Es el objetivo del aprendizaje supervisado.}
+
+## Por qué evaluar fuera de la muestra
+
+```{r}
+#| fig-width: 8
+#| fig-height: 2.0
+set.seed(99)
+muestra_b <- data.frame(x, y = f(x) + rnorm(length(x), sd = 0.45))
+adecuado  <- lm(y ~ poly(x, 4), data = muestra_a)
+mse <- function(modelo, datos) mean((datos$y - predict(modelo, datos))^2)
+
+paneles <- c("Muestra A: aquí se entrenó", "Muestra B: mismo proceso, datos nuevos")
+puntos  <- rbind(transform(muestra_a, panel = paneles[1]),
+                 transform(muestra_b, panel = paneles[2]))
+
+ggplot(puntos, aes(x, y)) +
+  geom_line(data = transform(malla, y = f(x)), colour = "#7A8696",
+            linetype = "dashed", linewidth = 0.7) +
+  geom_line(data = transform(malla, y = predict(flexible, malla)),
+            colour = "#17375E", linewidth = 0.8) +
+  geom_line(data = transform(malla, y = predict(adecuado, malla)),
+            colour = "#D9731A", linewidth = 0.9) +
+  geom_point(colour = "#4A8FD6", size = 1.6) +
+  facet_wrap(~ panel) +
+  coord_cartesian(ylim = c(-2.2, 2.2)) +
+  labs(x = "X", y = "Y")
+```
+
+| **MSE** | **Muestra A** | **Muestra B** |
+|:-----------------------------|:-------------|:-------------|
+| Modelo flexible (línea azul) | `r format(round(mse(flexible, muestra_a), 2), nsmall = 2)` | `r format(round(mse(flexible, muestra_b), 2), nsmall = 2)` |
+| Modelo moderado (línea naranja) | `r format(round(mse(adecuado, muestra_a), 2), nsmall = 2)` | `r format(round(mse(adecuado, muestra_b), 2), nsmall = 2)` |
+
+En datos nuevos **la señal se repite y el ruido cambia**. Punteada: $f$.
+
+::: notes
+Diapositiva central de la clase. Datos simulados: los dos modelos se entrenaron solo con A (grado 15 y grado 4). La línea punteada es f, que conocemos solo porque simulamos. El modelo por sí mismo no distingue señal de ruido; somos nosotros quienes lo notamos al evaluarlo con datos nuevos. Lo que memorizó de A no le sirve en B; lo que aprendió de la señal, sí.
+:::
+
+## Lo que un buen error de prueba no garantiza
+
+Un error de prueba bajo indica que el patrón **se repite** en datos del mismo proceso. No indica que:
+
+- **Encontramos** $f$. Modelos muy distintos pueden predecir igual de bien.
+- **Encontramos una causa.** Una variable puede predecir sin producir el resultado.
+- **Funcionará siempre.** Si el proceso cambia, el error de ayer ya no informa.
+
+\medskip
+
+Y si la muestra excluye a ciertos grupos, el set de prueba también los excluye.
+
+\nota{Sobre la multiplicidad de buenos modelos: Breiman (2001), p. 206. Sobre el cambio en el tiempo: comentario de Hoadley en el mismo artículo, pp. 221--222.}
+
+::: notes
+Preguntar: ¿un modelo entrenado antes de la pandemia serviría para predecir deserción durante la pandemia?
+:::
+
+## Sesgo y varianza
+
+Imaginemos que entrenamos el mismo modelo con muchas muestras del mismo proceso.
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+**Sesgo**
+
+En promedio, ¿cuánto se aleja el modelo de $f$?
+
+$$
+\text{E}\big[\hat{f}(x_0)\big] - f(x_0)
+$$
+
+Surge de supuestos demasiado simples: ajustar una recta a una relación no lineal.
+:::
+
+::: {.column width="48%"}
+**Varianza**
+
+¿Cuánto cambia el modelo de una muestra a otra?
+
+$$
+\text{E}\Big[\big(\hat{f}(x_0) - \text{E}[\hat{f}(x_0)]\big)^2\Big]
+$$
+
+Surge de la sensibilidad a pequeñas fluctuaciones en los datos de entrenamiento.
+:::
+::::
+
+\medskip
+
+Alto sesgo $\rightarrow$ subajuste. Alta varianza $\rightarrow$ sobreajuste.
+
+## Descomposición del error
+
+Para una observación nueva $x_0$:
+
+$$
+E\big[(y_0 - \hat{f}(x_0))^2\big] = \underbrace{\text{Var}\big(\hat{f}(x_0)\big)}_{\text{varianza}} + \underbrace{\big[\text{Sesgo}\big(\hat{f}(x_0)\big)\big]^2}_{\text{sesgo al cuadrado}} + \underbrace{\text{Var}(\varepsilon)}_{\text{error irreducible}}
+$$
+
+- **Varianza:** cuánto cambia el modelo entre diferentes muestras.
+- **Sesgo:** cuánto se aleja el modelo, en promedio, de la verdadera $f$.
+- **Error irreducible:** el ruido que ningún modelo elimina con esas variables.
+
+El *trade-off*: reducir el sesgo aumentando la complejidad suele **aumentar la varianza**.
+
+\nota{James et al. (2021), ecuación 2.7.}
+
+## El *trade-off* sesgo--varianza
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 2.4
+# Esquema conceptual: las curvas no salen de datos
+complejidad <- seq(0, 1, length.out = 200)
+sesgo2      <- 1.1 * exp(-5 * complejidad)
+varianza    <- 0.04 * exp(3.2 * complejidad)
+irreducible <- 0.2
+total       <- sesgo2 + varianza + irreducible
+optimo      <- complejidad[which.min(total)]
+
+nombres <- c("Error total", "Varianza", "Error irreducible", "Sesgo al cuadrado")
+esquema <- data.frame(complejidad = rep(complejidad, 4),
+                      error = c(total, varianza, rep(irreducible, 200), sesgo2),
+                      parte = factor(rep(nombres, each = 200), levels = nombres))
+
+ggplot(esquema, aes(complejidad, error, colour = parte, linetype = parte, linewidth = parte)) +
+  annotate("segment", x = optimo, xend = optimo, y = 0, yend = 1.33,
+           colour = "#7A8696", linetype = "dotted") +
+  geom_line() +
+  geom_text(data = subset(esquema, complejidad == 1), aes(label = parte), hjust = 0,
+            nudge_x = 0.015, family = "serif", size = 3.6, colour = "#1B2430") +
+  annotate("text", x = c(0.2, optimo, 0.82), y = 1.42, family = "serif", size = 3.6,
+           colour = "#3D4A5C", label = c("Subajuste", "Complejidad óptima", "Sobreajuste")) +
+  scale_colour_manual(values = c("#17375E", "#4A8FD6", "#7A8696", "#D9731A")) +
+  scale_linetype_manual(values = c("solid", "solid", "dashed", "solid")) +
+  scale_linewidth_manual(values = c(1.2, 0.8, 0.7, 0.8)) +
+  scale_x_continuous(limits = c(0, 1.22), breaks = NULL) +
+  scale_y_continuous(limits = c(0, 1.45), breaks = NULL) +
+  labs(x = "Complejidad del modelo", y = "Error en datos nuevos")
+```
+
+El error total tiene **forma de U**: primero baja porque cae el sesgo y luego sube porque crece la varianza.
+
+\nota{Esquema conceptual, no son datos. Basado en James et al. (2021), cap. 2.}
+
+::: notes
+El mínimo del error total no tiene por qué estar donde se cruzan sesgo y varianza. El error nunca baja del irreducible. En la práctica no podemos dibujar este gráfico, porque no conocemos f: por eso estimamos el error con datos no vistos.
+:::
+
+## Evaluación de modelos
+
+Buscamos minimizar el error en datos **no vistos**. Para eso hay dos tareas:
+
+1. **Selección:** comparamos distintos modelos y elegimos el de menor error en datos no vistos.
+2. **Evaluación:** estimamos el error del modelo elegido con **otros** datos no vistos.
+
+\medskip
+
+¿Por qué otros? Si elegimos al ganador por su error, parte de esa ventaja puede ser suerte. Reportar ese mismo error como resultado final es **demasiado optimista**.
+
+\nota{Neunhoeffer y Sternberg (2019) muestran este problema en un estudio publicado de ciencia política.}
+
+## Partir los datos
+
+Solo tenemos una muestra. Simulamos datos no vistos **reservando una parte**.
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.9
+bloques <- data.frame(
+  x1 = c(0, 0, 7.6, 0, 5.1, 7.6), x2 = c(10, 7.5, 10, 5, 7.5, 10), y = c(3, 2, 2, 1, 1, 1),
+  etiqueta = c("Datos observados", "Para construir el modelo", "Reservado",
+               "Entrenamiento", "Validación", "Evaluación"),
+  color = c("#7A8696", "#17375E", "#4A8FD6", "#17375E", "#DCE8F5", "#4A8FD6"),
+  letra = c("white", "white", "black", "white", "black", "black"))
+
+ggplot(bloques) +
+  geom_rect(aes(xmin = x1, xmax = x2, ymin = y - 0.4, ymax = y + 0.4, fill = color)) +
+  geom_text(aes((x1 + x2) / 2, y, label = etiqueta, colour = letra), family = "serif", size = 4) +
+  scale_fill_identity() + scale_colour_identity() +
+  theme_void()
+```
+
+- **Entrenamiento:** aquí se estiman los modelos.
+- **Validación:** aquí se elige el mejor.
+- **Evaluación:** se usa una sola vez, al final.
+
+## Un solo set de validación
+
+Dividimos los datos al azar una vez. Por ejemplo, 80% para entrenar y 20% para evaluar.
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+**Ventajas**
+
+- **Simple:** fácil de implementar.
+- **Rápido:** se entrena una sola vez.
+:::
+
+::: {.column width="48%"}
+**Desventajas**
+
+- **Inestable:** el resultado depende de cómo cayó la partición, sobre todo con pocos datos.
+- **Desperdicia datos:** al entrenar con menos casos, tiende a sobrestimar el error.
+:::
+::::
+
+\nota{James et al. (2021), sección 5.1.1.}
+
+## Validación cruzada de $K$ grupos
+
+:::: {.columns .onlytextwidth}
+::: {.column width="46%"}
+1. Se separan los datos en $K$ grupos (*folds*) de tamaño similar.
+2. Se entrena con $K-1$ grupos y se mide el error en el que quedó fuera.
+3. Se repite $K$ veces y se promedia:
+
+$$
+CV_{(K)} = \sum_{k=1}^{K} \frac{n_k}{n}\, \text{MSE}_k
+$$
+
+Lo usual es $K = 5$ o $K = 10$.
+:::
+
+::: {.column width="50%"}
+```{r}
+#| fig-width: 4.2
+#| fig-height: 2.9
+folds <- expand.grid(grupo = 1:5, ronda = 1:5)
+folds$uso <- ifelse(folds$grupo == folds$ronda, "Validación", "Entrenamiento")
+
+ggplot(folds, aes(grupo, -ronda, fill = uso)) +
+  geom_tile(width = 0.92, height = 0.8) +
+  scale_fill_manual(values = c(Entrenamiento = "#17375E", "Validación" = "#A9CBEC")) +
+  scale_y_continuous(breaks = -(1:5), labels = paste("Ronda", 1:5)) +
+  scale_x_continuous(breaks = 1:5, labels = paste("Grupo", 1:5), position = "top") +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme(axis.line = element_blank(), axis.ticks = element_blank(),
+        legend.position = "bottom")
+```
+:::
+::::
+
+::: notes
+Cada observación se usa para validar una vez y para entrenar K menos 1 veces. El set de evaluación final queda fuera de este esquema.
+:::
+
+## Dejar uno fuera (LOOCV)
+
+Es la validación cruzada llevada al extremo: $K = n$. Se entrena con $n - 1$ observaciones, se valida con **la que quedó fuera** y se repite $n$ veces.
+
+| | **LOOCV** | $K$ **grupos** |
+|:-------------------------|:------------------------|:------------------------|
+| Modelos que se entrenan | $n$ | $K$ |
+| Costo computacional | Alto, en general | Bajo |
+| Sesgo de la estimación | Muy bajo | Algo mayor |
+| Varianza de esa estimación | Suele ser mayor | Suele ser menor |
+
+En la práctica, $K = 5$ o $K = 10$ es un buen punto de partida.
+
+\nota{James et al. (2021), secciones 5.1.2 a 5.1.4.}
+
+::: notes
+Una mención basta. Si falta tiempo, esta es la diapositiva que se puede saltar.
+:::
+
+## Caso ENAHO: evaluar fuera de la muestra
+
+En la semana 2 estimamos el gasto per cápita del hogar con OLS. Ahora: **¿qué tan bien predice hogares que no vio?**
+
+- **Unidad de análisis:** hogar. **Variable a predecir:** gasto per cápita.
+- **Modelo de referencia:** predecir el promedio para todos los hogares.
+- **Partición:** [DECIDIR: al azar / por conglomerados completos / entrenar un año y evaluar el siguiente]
+- **Resultado:** [COMPLETAR: MSE de entrenamiento y de evaluación]
+
+\medskip
+
+**Antes de ver el resultado:** ¿cuál de los dos errores será mayor? ¿Por cuánto?
+
+::: notes
+Pendiente: el análisis todavía no está hecho. Sobre la partición: al azar es lo más simple, pero puede mezclar hogares del mismo conglomerado; por conglomerados es más exigente y conecta con la diapositiva siguiente; por año responde si el modelo sirve para el futuro.
+:::
+
+## ¿Y si las observaciones no son independientes?
+
+Partir al azar supone observaciones independientes. Si no lo son, información del entrenamiento **se filtra** a la evaluación (*data leakage*) y el error parece menor de lo que es.
+
+| **Estructura** | **Problema** | **Solución** |
+|:--------------|:-----------------------------|:-----------------------------|
+| Temporal | El futuro entra al entrenamiento | Entrenar con 2000--2010 y evaluar en 2011 |
+| Jerárquica | Un mismo colegio en ambos lados | Dejar fuera colegios completos |
+| Espacial | Distritos vecinos en ambos lados | Dejar fuera bloques de territorio |
+
+La partición debe **imitar el uso real**: ¿qué será nuevo cuando usemos el modelo?
+
+::: notes
+Volver al caso anterior, la ENAHO: los hogares se encuestan por conglomerados. ¿Qué pasa si dos hogares vecinos quedan uno en entrenamiento y otro en evaluación?
+:::
+
+## Para cerrar
+
+- En ML miramos menos los coeficientes y más **qué tan bien predecimos** $Y$.
+- Una base de datos es una realización de un proceso: **señal más ruido**.
+- En datos nuevos la señal se repite y el ruido cambia. Por eso evaluamos **fuera de la muestra**.
+- Muy simple no capta la señal; muy flexible memoriza el ruido.
+- La forma de partir los datos depende de su estructura y del uso que tendrá la predicción.
+
+\definicion{Para la próxima semana}{Ya sabemos dónde medir el error. Falta decidir qué errores nos importan más.}

@@ -1,0 +1,58 @@
+% Estilo de las diapositivas del curso. Todas las clases usan este archivo.
+\definecolor{azul}{HTML}{17375E}
+\definecolor{azulmedio}{HTML}{1F4E8C}
+\definecolor{gris}{HTML}{3D4A5C}
+\definecolor{fondocodigo}{HTML}{F3F6FB}
+
+\newcommand{\curso}{1POL16 - Temas en Política Comparada 4}
+
+% Letra tipo paper y colores
+\usefonttheme{serif}
+\setbeamersize{text margin left=11mm, text margin right=11mm}
+\setbeamercolor{structure}{fg=azulmedio}
+\setbeamercolor{title}{fg=azul}
+\setbeamercolor{frametitle}{fg=azul}
+\setbeamerfont{frametitle}{series=\bfseries, size=\Large}
+\setbeamercolor{caption}{fg=gris}
+\setbeamercolor{caption name}{fg=gris}
+\setbeamerfont{caption}{size=\footnotesize}
+\setbeamertemplate{caption}[numbered]
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\small\textbullet}
+\setbeamertemplate{itemize subitem}{\small--}
+
+% Encabezado: nombre del curso, número de diapositiva y línea
+\setbeamertemplate{headline}{%
+  \vskip4mm\hspace*{11mm}%
+  \begin{minipage}{\dimexpr\paperwidth-22mm}%
+    \color{gris}\scriptsize\textsc{\curso}\hfill\insertframenumber\,/\,\inserttotalframenumber\\[-2.2mm]%
+    {\color{azul}\rule{\linewidth}{0.4pt}}%
+  \end{minipage}}
+\setbeamertemplate{footline}{}
+\setbeamertemplate{frametitle}{\vskip2mm\usebeamerfont{frametitle}\insertframetitle\par\vskip1mm}
+
+% Negritas en azul y viñetas alineadas con el texto
+\let\negrita\textbf
+\renewcommand{\textbf}[1]{\textcolor{azul}{\negrita{#1}}}
+\setlength{\leftmargini}{1.1em}
+
+% Portada
+\setbeamertemplate{title page}{%
+  \vfill\centering
+  {\color{azul}\huge\inserttitle\par}\vskip3mm
+  {\large\itshape\insertsubtitle\par}\vskip10mm
+  {\insertauthor\par}\vskip1mm
+  {\small\color{gris}\insertinstitute\par}\vfill\vfill}
+
+% \definicion{Término}{Texto}
+\newcommand{\definicion}[2]{\par\medskip{\color{azul}\textbf{#1.}} \textit{#2}\par\medskip}
+
+% \nota{Texto}: va al pie de la diapositiva
+\newcommand{\nota}[1]{\par\vfill{\color{gris}\hrule width 22mm height 0.4pt\vskip1mm\footnotesize #1\par}\vskip-7mm}
+
+% Menos espacio en blanco alrededor de tablas, ecuaciones y gráficos
+\AtBeginDocument{%
+  \setlength{\LTpre}{6pt}\setlength{\LTpost}{3pt}%
+  \setlength{\abovedisplayskip}{4pt}\setlength{\belowdisplayskip}{4pt}%
+  \setlength{\abovedisplayshortskip}{2pt}\setlength{\belowdisplayshortskip}{4pt}%
+  \setlength{\abovecaptionskip}{2pt}}
