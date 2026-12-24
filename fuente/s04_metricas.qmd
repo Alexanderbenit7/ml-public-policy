@@ -1,0 +1,659 @@
+---
+title: "Métricas de evaluación"
+subtitle: "Semana 4, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- Qué mide una métrica y con qué datos se calcula
+- Métricas en regresión: RSS, MSE, RMSE y $R^2$
+- Métricas en clasificación: *accuracy*, *precision* y *recall*
+- El umbral y la curva ROC
+- Caso ENAHO: errores de inclusión y exclusión
+- Cierre
+
+\nota{Lecturas: James et al. (2021), caps. 3 y 4. Se retoma Cranmer y Desmarais (2017), sección 5.2.4.}
+
+::: notes
+Tiempos sugeridos (150 min): repaso, 10 min; regresión, 35 min; clasificación, 35 min; pausa, 10 min; umbral y ROC, 40 min; ENAHO, 15 min; cierre, 5 min.
+:::
+
+```{r}
+#| include: false
+# Preparación común. Los datos simulados se indican en cada diapositiva.
+library(ggplot2)
+options(OutDec = ",")                      # coma decimal
+azul <- "#17375E"; celeste <- "#4A8FD6"; claro <- "#DCE8F5"
+gris <- "#7A8696"; naranja <- "#D9731A"
+theme_set(theme_classic(base_size = 11, base_family = "serif") +
+            theme(strip.background = element_blank(),
+                  strip.text = element_text(colour = azul, size = 11),
+                  legend.position = "none"))
+dec <- function(x, d = 2) format(round(x, d), nsmall = d)
+
+# Datos simulados: una muestra para entrenar y otra para validar
+set.seed(2027)
+f <- function(x) sin(1.2 * x)
+simular <- function(n) { x <- seq(0, 5, length.out = n); data.frame(x, y = f(x) + rnorm(n, sd = 0.45)) }
+entrena <- simular(24)
+valida  <- simular(200)
+mse <- function(real, pred) mean((real - pred)^2)
+
+grados  <- 1:12
+modelos <- lapply(grados, function(g) lm(y ~ poly(x, g), data = entrena))
+mse_ent <- sapply(modelos, function(m) mse(entrena$y, predict(m)))
+mse_val <- sapply(modelos, function(m) mse(valida$y, predict(m, valida)))
+# R2: comparación con predecir siempre el promedio del entrenamiento
+r2_ent <- 1 - mse_ent / mse(entrena$y, mean(entrena$y))
+r2_val <- 1 - mse_val / mse(valida$y, mean(entrena$y))
+mejor  <- which.min(mse_val)
+```
+
+## Objetivos de la sesión
+
+- Interpretar las métricas de error en regresión: qué dicen, en qué unidad y contra qué se comparan.
+- Evaluar modelos de clasificación con *accuracy*, *precision* y *recall*.
+- Entender qué muestra la curva ROC y cómo se lee el AUC.
+- Elegir la métrica según **la decisión** que se quiere informar.
+
+\definicion{La pregunta de hoy}{Ya sabemos dónde medir el error. ¿Qué errores nos importan más?}
+
+## Qué mide una métrica y con qué datos
+
+Una métrica resume **qué tan bien predice** el modelo. Cada una mira un aspecto distinto del desempeño.
+
+\medskip
+
+El mismo cálculo dice cosas distintas según los datos:
+
+| **Se calcula con** | **Qué indica** |
+|:---------------------------|:--------------------------------------------------|
+| Datos de entrenamiento | Qué tan bien se ajusta a lo que ya vio |
+| Datos no vistos | Qué tan bien funcionaría con casos nuevos |
+
+\medskip
+
+En ML nos importa **la segunda**. Por eso evaluamos de forma empírica: con un set de validación o con validación cruzada.
+
+::: notes
+Repaso breve de la semana 3. Existen métodos analíticos, como AIC y BIC, que estiman el error de prueba penalizando la complejidad a partir del error de entrenamiento. No los usamos en el curso.
+:::
+
+## Validar es bajar por la curva del error
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 2.05
+curvas <- data.frame(g = rep(grados, 2), error = c(mse_ent, mse_val),
+                     datos = rep(c("Entrenamiento", "Validación"), each = length(grados)))
+ggplot(curvas, aes(g, error, colour = datos)) +
+  geom_vline(xintercept = mejor, colour = gris, linetype = "dotted") +
+  geom_line(aes(linetype = datos), linewidth = 0.8) +
+  geom_point(size = 2) +
+  geom_text(data = subset(curvas, g == max(grados)), aes(label = datos), hjust = 0,
+            nudge_x = 0.2, family = "serif", size = 3.7, colour = "#1B2430") +
+  scale_colour_manual(values = c(celeste, azul)) +
+  scale_linetype_manual(values = c("22", "solid")) +
+  scale_x_continuous(breaks = grados, limits = c(1, 14.2)) +
+  scale_y_continuous(limits = c(0, NA)) +
+  labs(x = "Complejidad", y = "MSE")
+```
+
+- Cada modelo que validamos nos da **un punto aproximado** de la curva en U.
+- Si su error baja, **bajamos por la curva**. Si vuelve a subir, pasamos el fondo.
+- El error de entrenamiento no sirve de guía: **sigue bajando**.
+
+\nota{Datos simulados: 24 casos para entrenar y 200 para validar.}
+
+::: notes
+La curva en U de la semana 3 no se puede ver: la vamos descubriendo punto por punto. Tres precisiones. Primero, nos movemos por la complejidad, no por el tiempo ni por el entrenamiento de un solo modelo. Segundo, los puntos tienen ruido: con otra muestra de validación el mínimo podría caer en un grado vecino. Tercero, hay un piso, el error irreducible: no se puede bajar hasta cero. Y como elegimos el mínimo mirando la validación, el error final se reporta con otros datos.
+:::
+
+## Regresión: ¿qué tan equivocados estamos?
+
+| **Participación** | **Real** | **Predicción** | **Error** | $\textbf{Error}^2$ |
+|:-----------------|:------------------|:-------------|:---------|:----------------|
+| Miraflores | 70% | 65% | 5 | 25 |
+| San Borja | 60% | 65% | $-5$ | 25 |
+| San Isidro | 80% | 70% | 10 | 100 |
+
+$$
+\text{RSS} = \textstyle\sum_{i}(y_i - \hat{y}_i)^2 = 25 + 25 + 100 = 150
+$$
+
+- **Qué dice:** es el error total del modelo.
+- **Por qué al cuadrado:** los errores no se cancelan y los grandes pesan más.
+- **Su problema:** ¿150 es mucho o poco? Además, crece con el número de casos.
+
+\nota{RSS: suma de residuos al cuadrado (\textit{residual sum of squares}). Datos ilustrativos.}
+
+::: notes
+Hacer notar que San Isidro aporta 100 de los 150 puntos: un solo error grande domina la suma. Preguntar si eso les parece deseable.
+:::
+
+## Del MSE al RMSE
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**MSE: error cuadrático medio**
+
+$$
+\text{MSE} = \frac{\text{RSS}}{n} = \frac{150}{3} = 50
+$$
+
+- Es un promedio: ya no crece con el número de casos.
+- Está en puntos porcentuales **al cuadrado**. Sirve para comparar, no para interpretar.
+:::
+
+::: {.column width="47%"}
+**RMSE: su raíz cuadrada**
+
+$$
+\text{RMSE} = \sqrt{\text{MSE}} = \sqrt{50} \approx 7{,}1
+$$
+
+- Vuelve a la unidad de $Y$.
+- **Se lee así:** el error típico del modelo es de unos 7 puntos porcentuales.
+:::
+::::
+
+\medskip
+
+¿Es mucho? **Depende de la decisión.** Siete puntos bastan para distinguir un distrito con 50% de participación de otro con 85%, pero no uno con 70% de otro con 73%.
+
+::: notes
+MSE y RMSE ordenan los modelos igual: el que tiene menor MSE tiene menor RMSE. Solo comparan modelos con la misma Y y evaluados con los mismos datos. El RMSE no es el promedio simple de los errores, que aquí sería 6,7: da más peso a los grandes.
+:::
+
+## El punto de referencia: predecir el promedio
+
+¿Qué tan mal nos iría **sin modelo**, prediciendo siempre el promedio (70%)?
+
+$$
+\text{TSS} = \textstyle\sum_{i}(y_i - \bar{y})^2 = 0 + 100 + 100 = 200
+$$
+
+El $R^2$ compara nuestro modelo con esa referencia:
+
+$$
+R^2 = 1 - \frac{\text{RSS}}{\text{TSS}} = 1 - \frac{150}{200} = 0{,}25
+$$
+
+- **Se lee así:** el modelo reduce en 25% el error cuadrático de usar el promedio.
+- No tiene unidad. Vale 1 si acierta en todo y 0 si no mejora al promedio.
+
+\nota{TSS: suma total de cuadrados (\textit{total sum of squares}).}
+
+::: notes
+La lectura habitual es "proporción de la varianza explicada". Cuidado con la palabra: explicada no quiere decir causada. Un R2 alto no dice nada sobre causalidad.
+:::
+
+## El $R^2$ dentro y fuera de la muestra
+
+| **Modelo** | **$R^2$ en entrenamiento** | **$R^2$ en validación** |
+|:-----------------------------|:------------------------|:------------------------|
+| Grado 1 | `r dec(r2_ent[1])` | `r dec(r2_val[1])` |
+| Grado `r mejor` | `r dec(r2_ent[mejor])` | `r dec(r2_val[mejor])` |
+| Grado 12 | `r dec(r2_ent[12])` | `r dec(r2_val[12])` |
+
+- **En entrenamiento** nunca baja al agregar variables o complejidad, aunque no aporten nada.
+- **En datos nuevos** sí puede bajar. Incluso puede ser **negativo**: el modelo predice peor que el promedio.
+
+\medskip
+
+Por eso un $R^2$ alto, sin decir con qué datos se calculó, dice poco.
+
+\nota{Datos simulados: los mismos modelos de la curva anterior.}
+
+::: notes
+Si preguntan por qué en el grado 3 el valor de validación supera al de entrenamiento: es azar de la muestra. Son dos conjuntos distintos y el de entrenamiento tiene solo 24 casos. Lo que importa es el contraste con el grado 12.
+:::
+
+## Cómo leer las métricas de regresión
+
+| **Métrica** | **Ejemplo** | **Unidad** | **Para qué sirve** |
+|:----------|:---------------|:------------------------|:------------------------------|
+| RSS | 150 | $Y$ al cuadrado | Es la base de las demás |
+| MSE | 50 | $Y$ al cuadrado | Comparar modelos |
+| RMSE | 7,1 | La de $Y$ | Comunicar el error |
+| $R^2$ | 0,25 | Ninguna | Comparar con el promedio |
+
+\medskip
+
+Conviene reportar dos: el **RMSE**, para saber cuánto fallamos, y el **$R^2$**, para saber si el modelo aporta algo.
+
+\medskip
+
+**Para conversar:** si predecimos el gasto de los hogares, ¿es igual de grave fallar por 100 soles en un hogar pobre que en uno rico?
+
+::: notes
+La pregunta prepara el caso ENAHO. El MSE trata igual ambos errores. Para una transferencia solo importa si el hogar queda del lado correcto de la línea, y eso ya es clasificación.
+:::
+
+## Clasificación: la matriz de confusión
+
+:::: {.columns .onlytextwidth}
+::: {.column width="50%"}
+```{r}
+#| fig-width: 3.9
+#| fig-height: 2.5
+matriz <- data.frame(
+  real = factor(c("Deserta", "Deserta", "No deserta", "No deserta"),
+                levels = c("No deserta", "Deserta")),
+  pred = rep(c("Deserta", "No deserta"), 2),
+  texto = c("TP\nacierto", "FN\nno lo detecta", "FP\nfalsa alarma", "TN\nacierto"),
+  acierto = c(TRUE, FALSE, FALSE, TRUE))
+ggplot(matriz, aes(pred, real, fill = acierto)) +
+  geom_tile(width = 0.95, height = 0.93) +
+  geom_text(aes(label = texto, colour = acierto), family = "serif", size = 3.8, lineheight = 0.95) +
+  scale_fill_manual(values = c("TRUE" = azul, "FALSE" = claro)) +
+  scale_colour_manual(values = c("TRUE" = "white", "FALSE" = "black")) +
+  scale_x_discrete(position = "top") +
+  labs(x = "Predicción", y = "Realidad") +
+  theme(axis.line = element_blank(), axis.ticks = element_blank(),
+        axis.text.y = element_text(angle = 90, hjust = 0.5))
+```
+:::
+
+::: {.column width="46%"}
+- **TP**, verdadero positivo: el modelo dice que deserta y deserta.
+- **TN**, verdadero negativo: dice que no y no deserta.
+- **FP**, falso positivo: dice que deserta, pero no.
+- **FN**, falso negativo: dice que no, pero deserta.
+:::
+::::
+
+\medskip
+
+"Positivo" es **el evento que buscamos**, no algo bueno. Todas las métricas que siguen salen de esta tabla.
+
+## *Accuracy* (exactitud)
+
+$$
+\text{Accuracy} = \frac{TP + TN}{\text{Total}}
+$$
+
+**Se lee así:** de todos los casos, qué proporción clasificó bien.
+
+\medskip
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**Cuándo sirve**
+
+- Las clases están balanceadas.
+- Los dos tipos de error tienen una importancia similar.
+:::
+
+::: {.column width="47%"}
+**Su riesgo**
+
+- Engaña cuando el evento es raro: basta con decir siempre que no.
+:::
+::::
+
+\medskip
+
+**Ejemplo:** 50 votan y 50 no. El modelo acierta en 40 de cada grupo: $\frac{40 + 40}{100} = 0{,}80$.
+
+## Un modelo inútil con 95% de *accuracy*
+
+De 100 estudiantes, 5 dejarán la escuela.
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**Modelo A: dice que nadie deserta**
+
+| | **Pred. sí** | **Pred. no** |
+|:------------|:-----------|:-----------|
+| **Real sí** | 0 | 5 |
+| **Real no** | 0 | 95 |
+
+$$
+\text{Accuracy} = \frac{0 + 95}{100} = 0{,}95
+$$
+:::
+
+::: {.column width="47%"}
+**Modelo B: alerta sobre 10**
+
+| | **Pred. sí** | **Pred. no** |
+|:------------|:-----------|:-----------|
+| **Real sí** | 4 | 1 |
+| **Real no** | 6 | 89 |
+
+$$
+\text{Accuracy} = \frac{4 + 89}{100} = 0{,}93
+$$
+:::
+::::
+
+\medskip
+
+A tiene mejor *accuracy*, pero **no detecta a nadie**. B se equivoca más y encuentra a 4 de los 5. ¿Cuál usarían?
+
+::: notes
+Datos ilustrativos. Dejar que voten antes de seguir. Regla práctica: comparar siempre la accuracy con la de predecir la clase más frecuente, que aquí es 0,95.
+:::
+
+## *Precision*: ¿puedo confiar en la alerta?
+
+$$
+\text{Precision} = \frac{TP}{TP + FP} = \frac{4}{4 + 6} = 0{,}40
+$$
+
+**Se lee así:** de cada 10 estudiantes que el modelo señaló, 4 realmente iban a desertar.
+
+\medskip
+
+- **Cuándo importa más:** cuando una falsa alarma es costosa o injusta. Por ejemplo, acusar de fraude o quitar un beneficio.
+- **Su riesgo:** para no equivocarse, el modelo puede señalar a muy pocos y dejar fuera casos reales.
+
+\nota{Modelo B del ejemplo anterior. En español a veces se traduce como precisión, que se confunde con \textit{accuracy}.}
+
+## *Recall* (sensibilidad): ¿a cuántos encontré?
+
+$$
+\text{Recall} = \frac{TP}{TP + FN} = \frac{4}{4 + 1} = 0{,}80
+$$
+
+**Se lee así:** de los 5 estudiantes que iban a desertar, el modelo encontró a 4.
+
+\medskip
+
+- **Cuándo importa más:** cuando es grave dejar pasar un caso. Por ejemplo, estudiantes en riesgo o irregularidades en contrataciones.
+- **Su riesgo:** se puede llegar a 1 señalando a todos. Eso puede ser costoso y no ayuda a priorizar.
+
+\medskip
+
+*Precision* parte de **los que señalé**. *Recall* parte de **los que existen**.
+
+::: notes
+Truco para no confundirlas: mirar el denominador. Precision se lee por columna (lo predicho) y recall por fila (lo real).
+:::
+
+## La otra clase: especificidad
+
+*Recall* mira solo a quienes desertan. ¿Y los que no?
+
+$$
+\text{Especificidad} = \frac{TN}{TN + FP} = \frac{89}{95} \approx 0{,}94
+\qquad
+\text{FPR} = \frac{FP}{TN + FP} = \frac{6}{95} \approx 0{,}06
+$$
+
+- **Especificidad:** de los que no desertan, a cuántos dejó tranquilos.
+- **Tasa de falsos positivos (FPR):** de los que no desertan, a cuántos alarmó por error. Es $1 - \text{especificidad}$.
+
+\medskip
+
+Una FPR de 6% parece baja. Pero son 6 falsas alarmas frente a 4 aciertos: **la clase mayoritaria es muy grande**.
+
+::: notes
+Es la misma razón por la que la precision es de 0,40. Con eventos raros, una tasa pequeña sobre un grupo enorme produce muchas falsas alarmas. Aquí va la pausa de 10 minutos.
+:::
+
+## De la probabilidad a la decisión
+
+```{r}
+#| include: false
+# Diez estudiantes: probabilidad estimada y lo que ocurrió (datos ilustrativos)
+diez <- data.frame(prob = seq(0.95, 0.05, by = -0.1),
+                   deserta = c(1, 1, 0, 1, 1, 0, 0, 1, 0, 0))
+```
+
+Muchos clasificadores no dicen sí o no: dan una **probabilidad**. Nosotros ponemos el **umbral**.
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.5
+ggplot(diez, aes(prob, 0)) +
+  geom_segment(x = 0, xend = 1, y = 0, yend = 0, colour = gris, linewidth = 0.4) +
+  geom_vline(xintercept = 0.5, colour = naranja, linetype = "dashed") +
+  geom_point(aes(fill = factor(deserta)), shape = 21, size = 6, colour = azul) +
+  annotate("text", x = c(0.25, 0.75), y = 0.75, family = "serif", size = 3.7,
+           label = c("Predicción: no deserta", "Predicción: deserta")) +
+  annotate("text", x = 0.51, y = -0.75, label = "umbral = 0,5", hjust = 0, family = "serif",
+           size = 3.7, colour = naranja) +
+  scale_fill_manual(values = c("0" = "white", "1" = azul)) +
+  scale_x_continuous(breaks = seq(0, 1, 0.2), limits = c(0, 1)) +
+  coord_cartesian(ylim = c(-1, 1)) +
+  labs(x = "Probabilidad estimada de desertar", y = NULL) +
+  theme(axis.line.y = element_blank(), axis.text.y = element_blank(), axis.ticks.y = element_blank())
+```
+
+- Cada círculo es un estudiante. **Relleno:** desertó. **Vacío:** no desertó.
+- Con umbral 0,5 encontramos a 4 de 5 desertores, con 1 falsa alarma.
+- El 0,5 es una **convención**. ¿Qué pasa si lo movemos?
+
+\nota{Datos ilustrativos: diez estudiantes, cinco desertaron.}
+
+## Mover el umbral
+
+| **Umbral** | **Señalados** | **TP** | **FP** | ***Recall*** | **FPR** | ***Precision*** |
+|:--------|:------------|:-----|:-----|:--------------|:-------------|:------------|
+| 0,8 | 2 | 2 | 0 | $2/5 = 0{,}4$ | $0/5 = 0$ | 1,00 |
+| 0,5 | 5 | 4 | 1 | $4/5 = 0{,}8$ | $1/5 = 0{,}2$ | 0,80 |
+| 0,2 | 8 | 5 | 3 | $5/5 = 1$ | $3/5 = 0{,}6$ | 0,63 |
+
+- **Umbral alto:** señalamos a pocos. Casi no hay falsas alarmas, pero se nos escapan casos.
+- **Umbral bajo:** encontramos a todos, con más falsas alarmas.
+
+\medskip
+
+Con **un mismo modelo**, ganar *recall* suele costar *precision*. Otro modelo puede mejorar en ambas.
+
+::: notes
+Hacer el conteo juntos sobre la figura anterior antes de mostrar la tabla. En la curva ROC, TPR es otro nombre para recall: tasa de verdaderos positivos.
+:::
+
+## La curva ROC: todos los umbrales a la vez
+
+```{r}
+#| include: false
+umbrales <- c(1, diez$prob)
+roc <- data.frame(
+  tpr = sapply(umbrales, function(u) mean(diez$prob[diez$deserta == 1] >= u)),
+  fpr = sapply(umbrales, function(u) mean(diez$prob[diez$deserta == 0] >= u)))
+# AUC: proporción de pares bien ordenados
+pares <- expand.grid(si = diez$prob[diez$deserta == 1], no = diez$prob[diez$deserta == 0])
+auc <- mean(pares$si > pares$no)
+stopifnot(isTRUE(all.equal(auc, 0.8)))
+marcas <- data.frame(fpr = c(0, 0.2, 0.6), tpr = c(0.4, 0.8, 1),
+                     etiqueta = c("umbral 0,8", "umbral 0,5", "umbral 0,2"))
+dibujo_roc <- ggplot(roc, aes(fpr, tpr)) +
+  geom_abline(colour = gris, linetype = "dashed") +
+  geom_path(colour = azul, linewidth = 0.9) +
+  scale_x_continuous(breaks = seq(0, 1, 0.2)) + scale_y_continuous(breaks = seq(0, 1, 0.2)) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1.04)) +
+  labs(x = "FPR: falsas alarmas", y = "TPR: recall")
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="50%"}
+```{r}
+#| fig-width: 3.7
+#| fig-height: 3.1
+dibujo_roc +
+  geom_point(data = marcas, colour = naranja, size = 2.6) +
+  geom_text(data = marcas, aes(label = etiqueta), hjust = 0, nudge_x = 0.04, nudge_y = -0.055,
+            family = "serif", size = 3.4)
+```
+:::
+
+::: {.column width="47%"}
+- Cada **umbral** da un punto. Al unirlos sale la curva.
+- **Arriba a la izquierda** es lo ideal: encontrar a todos sin falsas alarmas.
+- La **diagonal** es clasificar al azar: por cada aumento en *recall*, el mismo aumento en falsas alarmas.
+- Bajar el umbral es avanzar por la curva hacia la **derecha**.
+:::
+::::
+
+\nota{Los mismos diez estudiantes. ROC: \textit{receiver operating characteristic}.}
+
+::: notes
+La curva sale escalonada porque hay solo diez casos. Con muchos datos se ve suave. No confundir con la curva del error del inicio: allí nos movíamos entre modelos de distinta complejidad; aquí, entre umbrales de un mismo modelo.
+:::
+
+## El AUC: contar pares bien ordenados
+
+:::: {.columns .onlytextwidth}
+::: {.column width="42%"}
+```{r}
+#| fig-width: 3.2
+#| fig-height: 2.75
+area <- rbind(data.frame(fpr = 0, tpr = 0), roc, data.frame(fpr = 1, tpr = 0))
+dibujo_roc +
+  geom_polygon(data = area, fill = claro) +
+  geom_path(colour = azul, linewidth = 0.9) +
+  annotate("text", x = 0.6, y = 0.42, label = "AUC = 0,80", family = "serif", size = 4.2)
+```
+:::
+
+::: {.column width="55%"}
+Es el **área bajo la curva**, pero se entiende mejor así:
+
+- Formamos todos los pares de un desertor con un no desertor: $5 \times 5 = 25$.
+- ¿En cuántos el modelo le dio mayor probabilidad al desertor? En **20**.
+
+$$
+\text{AUC} = \frac{20}{25} = 0{,}80
+$$
+:::
+::::
+
+**Se lee así:** si elijo al azar a alguien que desertó y a alguien que no, hay 80% de probabilidad de que el modelo le haya dado un riesgo mayor a quien desertó.
+
+::: notes
+Contar los 5 pares mal ordenados en la figura de los diez estudiantes: el no desertor de 0,75 supera a tres desertores (0,65, 0,55 y 0,25); los de 0,45 y 0,35 superan al de 0,25. Es decir, 3 + 1 + 1.
+:::
+
+## Qué dice y qué no dice el AUC
+
+| **AUC** | **Interpretación** |
+|:-----------|:----------------------------------------------------|
+| 1 | Ordena perfectamente |
+| 0,5 | Ordena como el azar |
+| Menor que 0,5 | Ordena al revés: peor que el azar |
+
+- Mide si el modelo **ordena bien**, sin depender de un umbral. Sirve para comparar modelos.
+- **No es** el porcentaje de aciertos.
+- No dice **qué umbral** usar ni cuánto cuesta cada error.
+- No dice si las probabilidades son correctas: solo importa el orden.
+
+\medskip
+
+Nadie decide con un AUC. Se decide con un modelo **y un umbral**.
+
+## Cuando el evento es raro
+
+```{r}
+#| include: false
+set.seed(2027)
+real    <- rep(c(1, 0), c(250, 4750))                       # 5 % de positivos
+puntaje <- rnorm(5000, mean = ifelse(real == 1, 1.5, 0))    # puntaje simulado
+orden <- order(-puntaje)
+tp <- cumsum(real[orden]); fp <- cumsum(1 - real[orden])
+raro <- data.frame(recall = tp / 250, fpr = fp / 4750, precision = tp / (tp + fp))
+auc_raro <- mean(outer(puntaje[real == 1], puntaje[real == 0], ">"))
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+```{r}
+#| fig-width: 3.6
+#| fig-height: 1.95
+ggplot(raro, aes(fpr, recall)) +
+  geom_abline(colour = gris, linetype = "dashed") +
+  geom_line(colour = azul, linewidth = 0.8) +
+  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(title = "Curva ROC", x = "FPR", y = "Recall") +
+  theme(plot.title = element_text(size = 11, colour = azul, hjust = 0.5))
+```
+:::
+
+::: {.column width="48%"}
+```{r}
+#| fig-width: 3.6
+#| fig-height: 1.95
+ggplot(raro[-(1:15), ], aes(recall, precision)) +
+  geom_hline(yintercept = 0.05, colour = gris, linetype = "dashed") +
+  geom_line(colour = azul, linewidth = 0.8) +
+  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(title = "Curva precision-recall", x = "Recall", y = "Precision") +
+  theme(plot.title = element_text(size = 11, colour = azul, hjust = 0.5))
+```
+:::
+::::
+
+Es **el mismo modelo**, con 5% de positivos. La ROC se ve muy bien (AUC de `r dec(auc_raro)`). La otra curva muestra que, para encontrar a la mayoría, hay que aceptar **muchas falsas alarmas**.
+
+\nota{Datos simulados. Línea punteada: azar. Ver Cranmer y Desmarais (2017), sección 5.2.4.}
+
+::: notes
+Cranmer y Desmarais recomiendan la curva precision-recall para eventos raros. La razón: la FPR divide entre todos los negativos, que son muchísimos, y por eso se ve pequeña. La precision no usa los verdaderos negativos. Será útil en la semana 6, porque desertar es poco frecuente.
+:::
+
+## ¿Qué umbral elegir? Depende del costo
+
+**FN:** un estudiante en riesgo sin apoyo. **FP:** una tutoría a quien no desertaría.
+
+| **Umbral** | **FN** | **FP** | **Si cuestan igual** | **Si un FN cuesta el quíntuple** |
+|:----------|:------|:------|:-------------------|:--------------------------------|
+| 0,8 | 3 | 0 | 3 | 15 |
+| 0,5 | 1 | 1 | **2** | 6 |
+| 0,2 | 0 | 3 | 3 | **3** |
+
+- Cambia el costo y **cambia el mejor umbral**. El modelo es el mismo.
+- Ese costo no lo fija el algoritmo: es una **decisión pública**.
+- Si hay cupo para $k$ personas, se atiende a las $k$ de mayor riesgo: el umbral lo pone el presupuesto.
+
+\nota{Los diez estudiantes anteriores. El costo de 5 a 1 es un supuesto.}
+
+## Caso ENAHO: elegir el corte
+
+Predecir el gasto es **regresión**. Poner un corte para decidir quién recibe es **clasificación**.
+
+| **En política social** | **Qué mide** | **En ML** |
+|:--------------------|:-----------------------------------------|:-----------------|
+| Error de exclusión | De los pobres, cuántos quedan fuera | $1 - \textit{recall}$ |
+| Error de inclusión | De los que reciben, cuántos no son pobres | $1 - \textit{precision}$ |
+
+- **Corte:** [DECIDIR: línea de pobreza / porcentaje fijo / presupuesto]
+- **Exclusión e inclusión en datos no vistos:** [COMPLETAR]
+- **¿Quiénes quedan fuera?** [COMPLETAR: área, región, tipo de hogar]
+
+\medskip
+
+**Antes de ver el resultado:** si subimos el corte, ¿qué error baja y cuál sube?
+
+::: notes
+Pendiente: el análisis todavía no está hecho. Respuesta: al subir el corte entran más hogares, baja la exclusión y suele subir la inclusión. Cuidado al usar la línea de pobreza sobre el gasto predicho: las predicciones de OLS varían menos que el gasto real, así que pueden quedar menos hogares bajo la línea de los que corresponde. Algunos autores definen el error de inclusión sobre el total de no pobres; hay que decir cuál se usa.
+:::
+
+## Para cerrar
+
+- Validar es buscar **el fondo de la curva del error** con datos no vistos.
+- En regresión, el **RMSE** dice cuánto nos equivocamos y el **$R^2$**, si mejoramos al promedio.
+- En clasificación, la ***accuracy*** engaña con eventos raros. ***Precision*** mira a los señalados; ***recall***, a los que existen.
+- El **AUC** dice si el modelo ordena bien. El **umbral** convierte ese orden en una decisión.
+- La métrica se elige según **quién sale perjudicado** con cada error.
+
+\definicion{Para la próxima semana}{¿Y si le ponemos un precio a la complejidad mientras entrenamos el modelo?}
+
+\nota{Lectura: James et al. (2021), cap. 6.}
