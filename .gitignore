@@ -1,0 +1,20 @@
+# Soluciones: no se publican
+soluciones/
+
+# Borradores del sílabo
+silabo/*borrador*
+
+# Bases originales (pesadas); se publican solo extractos livianos
+*.sav
+*.dta
+*.zip
+
+# Archivos de R, Quarto y macOS
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.quarto/
+*_files/
+*_cache/
+.DS_Store
