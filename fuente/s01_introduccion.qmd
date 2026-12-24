@@ -1,0 +1,494 @@
+---
+title: "Introducción: explicar, predecir y decidir"
+subtitle: "Semana 1, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- Presentar el curso y conocernos
+- Resultados de aprendizaje, cronograma y evaluación
+- Cómo investigamos: la lógica deductiva
+- Qué cambia con *machine learning*
+- Problemas de política pública que son de predicción
+- Un primer ejercicio: ausentismo electoral
+- Trabajo final
+
+\nota{Lecturas de la semana: Breiman (2001); Cranmer y Desmarais (2017); Kleinberg et al. (2015). Complementaria: Shmueli (2010).}
+
+::: notes
+Tiempos sugeridos (150 min): curso, 35 min; cómo investigamos, 25 min; qué cambia con ML, 25 min; pausa, 10 min; política pública, 30 min; ejercicio, 15 min; trabajo final y cierre, 10 min.
+:::
+
+```{r}
+#| include: false
+# Preparación común de los gráficos
+library(ggplot2)
+azul <- "#17375E"; celeste <- "#4A8FD6"; claro <- "#DCE8F5"; gris <- "#3D4A5C"
+flecha <- arrow(length = unit(0.08, "inches"), type = "closed")
+```
+
+## Al terminar el curso podrán
+
+- **Explicar** cómo funcionan los principales algoritmos de aprendizaje supervisado y qué conceptos rigen su desempeño.
+- **Evaluar críticamente** investigaciones y aplicaciones de política pública basadas en ML: qué se predice, cómo se valida y qué conclusiones se sostienen.
+- **Formular una propuesta** de proyecto de ML para un problema de investigación o de política pública.
+
+\medskip
+
+No es un taller de programación. El foco es saber **cuándo** usar estas herramientas, **cómo** leerlas y **qué** se puede concluir con ellas.
+
+::: notes
+Son los tres resultados de aprendizaje del sílabo, resumidos. Aquí conviene la ronda de presentaciones: nombre, tema de interés y experiencia con R o estadística.
+:::
+
+## Sobre las sesiones
+
+- Arrancamos 10 minutos pasada la hora.
+- Hay un *break* de 10 minutos a la mitad de la sesión.
+- La asistencia se toma al volver del *break*.
+
+\medskip
+
+**Cuatro sesiones prácticas a lo largo del ciclo**
+
+- Corremos el código juntos, en R.
+- Nos enfocamos en **interpretar los resultados**, no en escribir código.
+- Cada una parte de una decisión pública: ¿qué haría alguien distinto con esta predicción?
+
+## Cronograma: semanas 1 a 8
+
+| **Sem.** | **Tema** | **Caso práctico** | **Fecha** |
+|:-----|:----------------------------|:-----------------------|:----------------|
+| 1 | Explicar, predecir y decidir | | [COMPLETAR] |
+| 2 | OLS y GLM | Programas sociales | [COMPLETAR] |
+| 3 | Fundamentos de ML | Programas sociales | [COMPLETAR] |
+| 4 | Métricas de evaluación | Programas sociales | [COMPLETAR] |
+| 5 | Regularización | | [COMPLETAR] |
+| 6 | Caso aplicado | Deserción escolar | [COMPLETAR] |
+| 7 | Clasificación: kNN y SVM | | [COMPLETAR] |
+| 8 | Asesoría 1 | | [COMPLETAR] |
+
+El caso de programas sociales es **una sola práctica**, que avanza por partes.
+
+## Cronograma: semanas 9 a 15
+
+| **Sem.** | **Tema** | **Caso práctico** | **Fecha** |
+|:-----|:----------------------------|:-----------------------|:----------------|
+| 9 | Exámenes parciales | | [COMPLETAR] |
+| 10 | Árboles de decisión | | [COMPLETAR] |
+| 11 | Algoritmos de ensamble | | [COMPLETAR] |
+| 12 | Caso aplicado | Obras paralizadas | [COMPLETAR] |
+| 13 | Caso aplicado | Votos en el Congreso | [COMPLETAR] |
+| 14 | Asesoría 2 | | [COMPLETAR] |
+| 15 | Exposiciones finales | | [COMPLETAR] |
+
+::: notes
+Los casos de las semanas 12 y 13 son tentativos. Actualizar cuando esté el sílabo final.
+:::
+
+## Evaluación
+
+| **Componente** | **Peso** | **Fecha** |
+|:-----------------------------|:------------|:-------------------|
+| Control de lectura 1 | 10% | [COMPLETAR] |
+| Evaluación parcial | 30% | [COMPLETAR] |
+| Control de lectura 2 | 10% | [COMPLETAR] |
+| Exposición | 10% | [COMPLETAR] |
+| Trabajo final | 40% | [COMPLETAR] |
+
+- **Controles:** sobre las lecturas obligatorias. [COMPLETAR: formato]
+- **Parcial:** principalmente teórico.
+- **Trabajo final:** en grupos de tres. Lo vemos al cierre de la sesión.
+
+## Cómo investigamos: los tres métodos
+
+La ciencia política usa la **comparación** como estrategia central para contrastar hipótesis (Della Porta, 2013).
+
+:::: {.columns .onlytextwidth}
+::: {.column width="31%"}
+**Experimental**
+
+```{r}
+#| fig-width: 2.3
+#| fig-height: 1.35
+elipse <- function(x0, y0, a, b, id) {
+  t <- seq(0, 2 * pi, length.out = 100)
+  data.frame(x = x0 + a * cos(t), y = y0 + b * sin(t), id = id)
+}
+formas <- rbind(elipse(5, 7.8, 3, 1.6, "N"), elipse(2.4, 2, 2.1, 1.7, "T"),
+                elipse(7.6, 2, 2.1, 1.7, "C"))
+ggplot(formas, aes(x, y, group = id)) +
+  geom_polygon(fill = claro, colour = azul, linewidth = 0.5) +
+  annotate("segment", x = c(3.8, 6.2), xend = c(2.8, 7.2), y = 6.1, yend = 3.9,
+           colour = azul, linewidth = 0.4, arrow = flecha) +
+  annotate("text", x = c(5, 2.4, 7.6), y = c(7.8, 2, 2), size = 2.9, family = "serif",
+           label = c("Muestra", "Tratamiento", "Control")) +
+  annotate("text", x = 5, y = 5, label = "al azar", size = 2.7, family = "serif",
+           fontface = "italic", colour = gris) +
+  coord_cartesian(xlim = c(0, 10), ylim = c(0, 9.6)) +
+  theme_void()
+```
+
+\small El azar vuelve comparables a los grupos. La diferencia en $Y$ se atribuye al tratamiento.
+:::
+
+::: {.column width="31%"}
+**Estadístico**
+
+```{r}
+#| fig-width: 2.3
+#| fig-height: 1.35
+set.seed(2027)
+x <- runif(30, 0, 10)
+nube <- data.frame(x, y = 1 + 0.7 * x + rnorm(30, sd = 1.4))   # datos simulados
+ggplot(nube, aes(x, y)) +
+  geom_point(colour = celeste, size = 1) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, colour = azul, linewidth = 0.7) +
+  labs(x = "X", y = "Y") +
+  theme_classic(base_size = 8, base_family = "serif") +
+  theme(axis.text = element_blank(), axis.ticks = element_blank())
+```
+
+\small Se comparan muchos casos controlando por otras variables: $Y = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \varepsilon$.
+:::
+
+::: {.column width="31%"}
+**Comparado**
+
+```{r}
+#| fig-width: 2.3
+#| fig-height: 1.35
+casos <- data.frame(caso = rep(c("Caso A", "Caso B"), each = 3),
+                    variable = factor(rep(c("X", "Z", "Y"), 2), levels = c("X", "Z", "Y")),
+                    valor = c("Sí", "Sí", "Sí", "No", "Sí", "No"))
+ggplot(casos, aes(variable, caso, fill = valor)) +
+  geom_tile(width = 0.92, height = 0.86) +
+  geom_text(aes(label = valor, colour = valor), size = 2.9, family = "serif") +
+  scale_fill_manual(values = c("Sí" = azul, "No" = claro)) +
+  scale_colour_manual(values = c("Sí" = "white", "No" = "black")) +
+  scale_x_discrete(position = "top") +
+  scale_y_discrete(limits = c("Caso B", "Caso A")) +
+  theme_void(base_family = "serif") +
+  theme(axis.text = element_text(size = 8), legend.position = "none")
+```
+
+\small A y B se parecen en $Z$, pero difieren en $X$ y en $Y$. Entonces $X$ es candidata a causa.
+:::
+::::
+
+::: notes
+Datos simulados en el gráfico de dispersión. En el método comparado se muestra el diseño de la diferencia. El otro diseño es el de la concordancia: dos casos muy distintos con el mismo resultado; lo que comparten es candidato a causa. Los tres métodos buscan lo mismo: aislar el papel de X sobre Y.
+:::
+
+## El enfoque dominante: de arriba hacia abajo
+
+```{r}
+#| fig-width: 6.6
+#| fig-height: 0.8
+pasos <- c("Teoría", "Hipótesis", "Operacionalización", "Estimación", "Contraste")
+galon <- do.call(rbind, lapply(1:5, function(i) data.frame(
+  id = i, x = (i - 1) * 2 + c(0, 1.75, 2.1, 1.75, 0, 0.35), y = c(0, 0, 0.5, 1, 1, 0.5))))
+ggplot(galon, aes(x, y, group = id)) +
+  geom_polygon(fill = azul) +
+  annotate("text", x = (0:4) * 2 + 1.1, y = 0.5, label = pasos, colour = "white",
+           family = "serif", size = 2.9) +
+  theme_void()
+```
+
+- Lógica **hipotético-deductiva**: la teoría dice qué variables importan y cómo se relacionan.
+- El modelo estadístico **representa esa teoría**.
+- Los **coeficientes** son el objeto principal de interés.
+
+\definicion{Idea central}{El objetivo principal ha sido explicar los fenómenos políticos.}
+
+\nota{Sobre los coeficientes como objeto de interés: Cranmer y Desmarais (2017), sección 2.}
+
+## Sus virtudes y sus límites
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**Virtudes**
+
+- Permite construir y evaluar teorías.
+- Ordena fenómenos complejos con modelos simples.
+- Permite hacer inferencia estadística sobre hipótesis.
+- Con un **diseño adecuado**, permite sostener afirmaciones causales.
+:::
+
+::: {.column width="47%"}
+**Límites**
+
+- Las conclusiones son sobre el modelo. Si imita mal la realidad, pueden ser erradas.
+- Solo encontramos lo que la teoría nos hizo buscar.
+- Pocas veces se revisa si el modelo acierta en casos nuevos.
+:::
+::::
+
+\nota{Límites basados en Breiman (2001), p. 202, y en Cranmer y Desmarais (2017), secciones 2 y 3.1.}
+
+::: notes
+Insistir en que una regresión no da relaciones causales por sí sola: depende del diseño. Preguntar por sus propios trabajos: ¿alguna vez revisaron qué tan bien predecía su modelo?
+:::
+
+## Dos culturas frente a la caja negra
+
+```{r}
+#| fig-width: 6.6
+#| fig-height: 1.85
+cajas <- data.frame(y = c(3.2, 1.15), relleno = c(azul, "#7A8696"),
+                    texto = c("Regresión lineal, regresión logística", "Desconocida"),
+                    cultura = c("Modelar\nlos datos", "Modelar con\nalgoritmos"))
+ggplot(cajas) +
+  geom_rect(aes(xmin = 3.6, xmax = 7.6, ymin = y - 0.45, ymax = y + 0.45, fill = relleno)) +
+  geom_text(aes(5.6, y, label = texto), colour = "white", family = "serif", size = 3.6) +
+  geom_text(aes(0, y, label = cultura), hjust = 0, family = "serif", size = 3.8,
+            colour = azul, lineheight = 0.95) +
+  geom_text(aes(2.3, y), label = "X", family = "serif", size = 4.5) +
+  geom_text(aes(8.9, y), label = "Y", family = "serif", size = 4.5) +
+  geom_segment(aes(x = 2.6, xend = 3.5, y = y, yend = y), colour = gris, arrow = flecha) +
+  geom_segment(aes(x = 7.7, xend = 8.6, y = y, yend = y), colour = gris, arrow = flecha) +
+  annotate("segment", x = 2.3, xend = 2.3, y = 0.85, yend = 0.1, colour = celeste) +
+  annotate("segment", x = 2.3, xend = 4.1, y = 0.1, yend = 0.1, colour = celeste) +
+  annotate("segment", x = 7.1, xend = 8.9, y = 0.1, yend = 0.1, colour = celeste) +
+  annotate("segment", x = 8.9, xend = 8.9, y = 0.1, yend = 0.8, colour = celeste, arrow = flecha) +
+  annotate("text", x = 5.6, y = 0.1, label = "árboles, bosques, SVM", family = "serif",
+           size = 3.6, colour = azul) +
+  scale_fill_identity() +
+  coord_cartesian(xlim = c(0, 9.4), ylim = c(-0.15, 3.75)) +
+  theme_void()
+```
+
+- La primera **asume** cómo se generaron los datos y estima sus parámetros.
+- La segunda trata ese mecanismo como **desconocido** y busca una función que prediga bien $Y$.
+
+\nota{Adaptado de Breiman (2001), p. 199.}
+
+::: notes
+Breiman no rechaza los modelos de datos: critica usarlos como única herramienta (p. 214). La idea que incomoda es la de la p. 202: al interpretar coeficientes hablamos del mecanismo del modelo, no necesariamente del de la naturaleza.
+:::
+
+## Explicar bien no es predecir bien
+
+Muchas veces se confunde **poder explicativo** con **poder predictivo**.
+
+\medskip
+
+**Un ejemplo: conflictos entre países.** Un modelo que solo usa la historia previa de conflictos predijo, en general, mejor que otros con las variables clásicas de la literatura.
+
+\medskip
+
+Si nuestra teoría es mala predictora, ¿qué nos dice?
+
+- ¿Nos falta explorar **hipótesis alternativas**?
+- ¿Estamos **midiendo bien**? De las hipótesis a las variables.
+- ¿Es un fenómeno **inestable** o con mucho ruido?
+
+\nota{Cranmer y Desmarais (2017), sección 5.3. El criterio es la predicción fuera de la muestra.}
+
+::: notes
+Dos precisiones. Que una variable prediga poco no prueba que no cause: puede variar poco o estar mal medida. Y al revés, predecir bien no prueba causa. Este ejemplo prepara el ejercicio de ausentismo: el pasado de Y suele ser una referencia difícil de superar.
+:::
+
+## Qué cambia con *machine learning*
+
+| | **De arriba hacia abajo** | **De abajo hacia arriba** |
+|:--------------------|:-----------------------------|:-----------------------------|
+| Punto de partida | Una teoría | Un problema y sus datos |
+| Forma del modelo | La fija quien investiga | Se elige según los datos |
+| Qué se mira | Los coeficientes | Las predicciones |
+| Cómo se juzga | Significancia y ajuste | Error en casos nuevos |
+
+\medskip
+
+**La teoría no desaparece.** Alguien decidió qué es $Y$, qué variables medir y a quiénes incluir. Los algoritmos no corrigen una mala pregunta ni malos datos.
+
+::: notes
+Por eso "de abajo hacia arriba" es cierto solo hasta cierto punto. ML también supone cosas; la principal es que los casos nuevos se parezcan a los que usamos para entrenar.
+:::
+
+## Qué aporta a la ciencia política
+
+- **Observar de forma sistemática:** encontrar patrones que sugieran nuevas hipótesis.
+- **Mejorar la medición:** comparar formas de operacionalizar un mismo concepto.
+- **Comparar teorías** por su capacidad de anticipar casos nuevos.
+- **Medir cuánto sabemos:** si nada predice bien, falta teoría, falta medición o hay mucho ruido.
+
+\definicion{Complementarios}{Predecir ayuda a generar y evaluar explicaciones. No las reemplaza.}
+
+\nota{Cranmer y Desmarais (2017), sección 3.}
+
+::: notes
+Dato para comentar: en la versión de 2016 del artículo, una búsqueda en JSTOR de revistas de ciencia política desde 2005 encontró 283 resultados para validación cruzada o predicción fuera de muestra, frente a 3151 para regresión logística.
+:::
+
+## Cómo lo haremos en el curso
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**Con qué modelos**
+
+- Regresión lineal y logística
+- Modelos regularizados
+- kNN y SVM
+- Árboles y ensambles
+:::
+
+::: {.column width="47%"}
+**Cómo los evaluamos**
+
+- Con casos que el modelo **no ha visto**
+- Mirando qué errores comete
+- Preguntando a quién perjudican
+:::
+::::
+
+\medskip
+
+Los modelos más flexibles **suelen** ser más difíciles de interpretar, pero no siempre predicen mejor. Un modelo simple puede bastar.
+
+\nota{Breiman (2001), pp. 209--210, cuestiona plantearlo como una elección entre precisión e interpretabilidad.}
+
+::: notes
+Es solo un anticipo. La evaluación fuera de la muestra se desarrolla en la semana 3. Aquí va la pausa de 10 minutos.
+:::
+
+## ¿Danza de la lluvia o paraguas?
+
+Dos autoridades enfrentan decisiones sobre la lluvia.
+
+\medskip
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**Hay sequía**
+
+¿Invierto en una danza de la lluvia?
+
+\smallskip
+
+Necesito saber si la danza **causa** lluvia.
+
+\smallskip
+
+*Problema causal*
+:::
+
+::: {.column width="47%"}
+**Hay nubes**
+
+¿Llevo paraguas?
+
+\smallskip
+
+Necesito saber si **va a llover**.
+
+\smallskip
+
+*Problema de predicción*
+:::
+::::
+
+\medskip
+
+El paraguas no cambia la lluvia. Para decidir bien basta con **anticiparla**.
+
+\nota{Ejemplo de Kleinberg et al. (2015), p. 491.}
+
+## La misma política, dos preguntas
+
+La evaluación de impacto ($X \rightarrow Y$) es importante. Pero no responde todo.
+
+| **Política** | **¿Funciona?** | **¿A quién o dónde?** |
+|:---------------------|:------------------------------|:------------------------------|
+| Transferencias | ¿Reducen la pobreza? | ¿Qué hogares son pobres? |
+| Tutoría escolar | ¿Reduce la deserción? | ¿Quiénes desertarían? |
+| Supervisar obras | ¿Evita paralizaciones? | ¿Qué obras están en riesgo? |
+| | **Causal** | **Predicción** |
+
+\medskip
+
+Cuando los recursos son **escasos**, un buen diagnóstico decide a quién llegan.
+
+::: notes
+Diapositiva central de la clase. Pedir que propongan una política y formulen las dos preguntas. Aclarar que predecir no es solo anticipar el futuro: el gasto de un hogar que no encuestamos existe hoy, pero no lo observamos.
+:::
+
+## Recursos escasos, buenos diagnósticos
+
+| **Sector** | **Recurso escaso** | **Qué conviene anticipar** |
+|:---------------|:---------------------------|:-----------------------------------|
+| Social | Transferencias | Qué hogares son pobres |
+| Educación | Tutores | Quiénes dejarían la escuela |
+| Infraestructura | Equipos de supervisión | Qué obras se paralizarían |
+| Salud | Visitas a hogares | Qué niños tendrían anemia |
+| Ambiente | Brigadas | Dónde habría incendios forestales |
+| Electoral | Campañas de información | Dónde faltarían más electores |
+| Regulación | Inspectores sanitarios | Qué locales incumplirían |
+
+\nota{El caso de las inspecciones sanitarias está en Kleinberg et al. (2015), p. 494.}
+
+::: notes
+Varios de estos casos se trabajan en el curso y se retoman en la semana 3. Para cada uno, preguntar: ¿quién decide?, ¿qué haría distinto con la predicción?
+:::
+
+## Mayor riesgo no es mayor beneficio
+
+El paraguas no cambia la lluvia. La tutoría **sí busca** cambiar la deserción.
+
+- La predicción dice **quién** está en riesgo.
+- No dice si la tutoría le **servirá**.
+- Quizá quien tiene más riesgo necesita algo distinto a una tutoría.
+
+\medskip
+
+| | **Predicción buena** | **Predicción mala** |
+|:-----------------------------|:--------------------------|:--------------------------|
+| **La política funciona** | Ayuda a quien la necesita | Ayuda a otros |
+| **La política no funciona** | Llega bien, pero no ayuda | Ni llega ni ayuda |
+
+Las dos preguntas **se necesitan**.
+
+::: notes
+Esta es la crítica principal al uso de predicciones para focalizar. Kleinberg et al. la tratan formalmente: el problema es de predicción pura solo cuando la decisión no afecta a Y.
+:::
+
+
+## Trabajo final
+
+Una **propuesta** de proyecto de ML para un problema de investigación o de política pública. **No tienen que ejecutarla.**
+
+- En grupos de **tres personas**. Máximo **3000 palabras**.
+- Debe definir: la decisión que quiere informar, la unidad de análisis, la variable a predecir, las fuentes de datos, la estrategia de validación y los riesgos de su uso.
+- Dos asesorías: semanas **8 y 14**. Exposición en la semana **15**.
+- Composición de grupos: [COMPLETAR: fecha]
+- Entrega final: [COMPLETAR: fecha]
+
+::: notes
+Para la asesoría de la semana 8 deben llevar definidos el problema, la decisión, la unidad de análisis y la variable a predecir. No hay entregas parciales calificadas en el sílabo: conviene advertirles que no se confíen.
+:::
+
+## Para cerrar
+
+- La ciencia política ha trabajado sobre todo de **arriba hacia abajo**: de la teoría a los datos.
+- Con ML importa menos el coeficiente y más **acertar en casos nuevos**. La teoría sigue decidiendo qué preguntar y qué medir.
+- La evaluación de impacto dice si algo **funciona**. La predicción ayuda a decidir **a quién o dónde**.
+- Son enfoques complementarios.
+
+\definicion{Para todo el curso}{¿Qué haría alguien distinto con esta predicción?}
+
+\nota{Para la próxima semana: James et al. (2021), caps. 3 y 4.}
