@@ -1,0 +1,638 @@
+---
+title: "Regularización"
+subtitle: "Semana 5, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- El problema: variables muy parecidas y más variables que casos
+- La solución: penalizar la complejidad
+- Ridge (penalización L2)
+- LASSO (penalización L1)
+- Cómo escogemos $\lambda$
+- Hacia la semana 6: penalizar una regresión logística
+- Cierre
+
+\nota{Lecturas: James et al. (2021), cap. 6; Thevaraja et al. (2019). Se retoma Kleinberg et al. (2015). Complementaria: Tibshirani (2015).}
+
+::: notes
+Tiempos sugeridos (150 min): el problema, 45 min; penalizar la complejidad, 20 min; Ridge, 10 min; pausa, 10 min; LASSO y comparación, 25 min; elegir lambda, 15 min; cuál usar, logística y caso real, 20 min; cierre, 5 min.
+:::
+
+```{r}
+#| include: false
+# Preparación común. Todos los datos de esta clase son simulados.
+library(ggplot2)
+library(glmnet)                            # Ridge (alpha = 0) y LASSO (alpha = 1)
+options(OutDec = ",")                      # coma decimal
+azul <- "#17375E"; celeste <- "#4A8FD6"; claro <- "#DCE8F5"
+gris <- "#7A8696"; naranja <- "#D9731A"
+theme_set(theme_classic(base_size = 11, base_family = "serif") +
+            theme(strip.background = element_blank(),
+                  strip.text = element_text(colour = azul, size = 11),
+                  legend.position = "none"))
+dec <- function(x, d = 2) format(round(x, d), nsmall = d)
+mse <- function(real, pred) mean((real - pred)^2)
+```
+
+## Objetivos de la sesión
+
+- Entender qué problema resuelve la regularización: coeficientes **inestables**.
+- Conocer las dos técnicas principales: Ridge (L2) y LASSO (L1).
+- Comparar qué hace cada una con los coeficientes y cuándo conviene.
+- Entender el rol del hiperparámetro $\lambda$ y su selección.
+
+\definicion{La pregunta de hoy}{¿Y si penalizamos la complejidad mientras entrenamos el modelo?}
+
+## Dos formas de controlar la complejidad
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+**Hasta ahora: elegir entre modelos**
+
+- Entrenamos varios: grado 1, 2, 3...
+- Cada uno se ajusta a los datos **sin límite**.
+- Validamos y elegimos el mejor.
+:::
+
+::: {.column width="47%"}
+**Hoy: penalizar la complejidad**
+
+- Partimos de un modelo con muchas variables.
+- Al entrenarlo, **limitamos el tamaño** de los coeficientes.
+- Validamos para elegir **cuánta penalidad** aplicar.
+:::
+::::
+
+\medskip
+
+En ambos casos buscamos lo mismo: **el fondo de la curva del error**. Cambia cómo nos movemos por ella.
+
+::: notes
+Es la pregunta con la que cerró la semana 4. No hay que repetir sesgo y varianza: basta con recordar la curva en U.
+:::
+
+## ¿Qué necesita OLS para estimar bien?
+
+Queremos predecir la **participación electoral** de un distrito con su nivel de **pobreza** y de **educación**.
+
+- El coeficiente de educación responde: ¿cuánto cambia la participación si cambia la educación y la pobreza **se mantiene igual**?
+- Para estimarlo, OLS necesita distritos con pobreza **similar** y educación **distinta**.
+
+\medskip
+
+¿Y si casi no hay distritos así? Ocurre en dos situaciones:
+
+1. Las variables **se parecen demasiado** entre sí: multicolinealidad.
+2. Hay **más variables que casos**: $n < p$.
+
+\nota{Ejemplo ilustrativo. $n$: número de casos. $p$: número de variables.}
+
+::: notes
+Es la idea que sostiene todo el bloque: para separar el aporte de dos variables hay que verlas variar por separado. Preguntar: si todos los distritos pobres tuvieran poca educación y todos los ricos mucha, ¿cómo sabríamos cuál de las dos explica la diferencia? Hablamos de aporte a la predicción, no de efecto causal.
+:::
+
+## Problema 1: variables que dicen casi lo mismo
+
+Caso extremo: alguien gana 1000 soles por **quincena**, es decir, 2000 al **mes**. Tres modelos distintos predicen **lo mismo**:
+
+| **Modelo** | **Cálculo** | **Predicción** |
+|:--------------------|:---------------------------------|:------------|
+| Solo usa la quincena | $1 \times 1000$ | 1000 |
+| Solo usa el mes | $0{,}5 \times 2000$ | 1000 |
+| Usa ambos | $2 \times 1000 - 0{,}5 \times 2000$ | 1000 |
+
+- ¿Cuánto aporta la quincena: 1, 0 o 2? Los datos **no permiten saberlo**.
+- Siempre cambian juntas, así que no podemos ver qué aporta **cada una por separado**.
+
+\nota{Datos ilustrativos. Es multicolinealidad perfecta: lo usual es que solo se parezcan mucho.}
+
+::: notes
+Preguntar: según el tercer modelo, ¿ganar más al mes reduce Y? El signo negativo no significa nada: compensa al otro coeficiente. Ejemplos de variables muy parecidas en ciencia política: pobreza y educación, confianza en el Congreso y en los partidos, urbanización y acceso a internet. En R, si dos variables son idénticas, lm() descarta una y devuelve NA.
+:::
+
+## La consecuencia: coeficientes inestables
+
+```{r}
+#| include: false
+# Dos variables que aportan lo mismo (coeficiente verdadero: 1 y 1)
+set.seed(2027)
+dos <- function(n, r) {
+  x1 <- rnorm(n); x2 <- r * x1 + sqrt(1 - r^2) * rnorm(n)
+  data.frame(x1, x2, y = x1 + x2 + rnorm(n, sd = 2))
+}
+repetir <- function(r) t(replicate(500, coef(lm(y ~ x1 + x2, dos(40, r)))[2:3]))
+distintas <- repetir(0); parecidas <- repetir(0.95)
+num  <- function(x) paste0("$", sub(",", "{,}", trimws(format(round(x, 1), nsmall = 1)), fixed = TRUE), "$")
+par  <- function(b) paste(num(b[1]), "y", num(b[2]))
+fila <- function(k) paste("| Muestra", k, "|", par(distintas[k, ]), "|", par(parecidas[k, ]), "|")
+```
+
+Cinco muestras de la **misma población**. Los coeficientes verdaderos son **1 y 1**.
+
+| **Coeficientes** | **Variables poco parecidas** | **Variables muy parecidas** |
+|:-----------------|:------------------------------|:------------------------------|
+`r paste(sapply(1:5, fila), collapse = "\n")`
+
+- **Poco parecidas:** los coeficientes se mantienen alrededor de 1.
+- **Muy parecidas:** cambian mucho de una muestra a otra, incluso de signo.
+- Eso es **varianza alta**: el resultado depende demasiado de la muestra.
+
+\nota{Datos simulados: muestras de 40 casos, con OLS. Correlación entre las variables: 0 y 0,95.}
+
+::: notes
+Son las cinco primeras muestras de 500, sin escoger. En las 500, la desviación estándar del primer coeficiente es `r dec(sd(distintas[, 1]))` cuando las variables no se parecen y `r dec(sd(parecidas[, 1]))` cuando se parecen mucho. Pedir que imaginen que cada muestra es un estudio distinto: con las mismas preguntas llegarían a conclusiones opuestas sobre qué variable importa. Matiz: si las variables se siguen pareciendo igual en los datos nuevos, la predicción se afecta poco; lo que no podemos confiar es en cada coeficiente.
+:::
+
+## Problema 2: más variables que casos
+
+Queremos predecir la pobreza de **25** departamentos con **40** indicadores ($n < p$).
+
+- Con tantos indicadores y tan pocos casos, siempre habrá una combinación que coincida **exactamente** con los 25 datos, aunque sea **por casualidad**.
+- No hay una sola: hay **infinitas** combinaciones que aciertan igual.
+- Otra vez, no sabemos qué aporta **cada indicador**. Faltan casos para distinguirlos.
+
+\medskip
+
+El modelo parece perfecto, pero **memorizó** los 25 casos. Con datos nuevos, falla.
+
+\nota{Ejemplo ilustrativo. Se cuenta al Callao como departamento.}
+
+::: notes
+Conectar con la semana 3: es el sobreajuste llevado al extremo. Analogía posible: con 40 preguntas sobre 25 personas siempre se encuentra alguna combinación de respuestas que las distingue a todas, aunque las preguntas no tengan que ver con el tema. Es el problema de la dimensionalidad. Si preguntan por la razón matemática: la solución de OLS requiere invertir X'X y, con más variables que casos o con variables redundantes, esa inversa no existe. Ridge invierte X'X + lambda I, que sí la tiene.
+:::
+
+## No hace falta llegar al extremo
+
+```{r}
+#| include: false
+# 50 casos. Solo las 5 primeras variables importan; las demás no aportan nada.
+set.seed(2027)
+cuantas <- c(5, 10, 20, 30, 40, 45)
+una_vez <- function() {
+  X <- matrix(rnorm(50 * 45), 50);     y  <- rowSums(X[, 1:5]) + rnorm(50, sd = 2)
+  Xn <- matrix(rnorm(1000 * 45), 1000); yn <- rowSums(Xn[, 1:5]) + rnorm(1000, sd = 2)
+  sapply(cuantas, function(p) {
+    m <- lm.fit(cbind(1, X[, 1:p]), y)
+    c(mse(y, m$fitted.values), mse(yn, cbind(1, Xn[, 1:p]) %*% m$coefficients))
+  })
+}
+ruido <- apply(replicate(100, una_vez()), 1:2, median)   # valor típico de 100 repeticiones
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 2.0
+series <- c("Datos de entrenamiento", "Datos nuevos")
+d <- data.frame(p = rep(cuantas, each = 2), error = as.vector(ruido), serie = factor(series, levels = series))
+ggplot(d, aes(p, error, colour = serie)) +
+  geom_line(aes(linetype = serie), linewidth = 0.8) + geom_point(size = 2) +
+  geom_text(data = subset(d, p == 45), aes(label = serie), hjust = 0, nudge_x = 0.8,
+            family = "serif", size = 3.7, colour = "#1B2430") +
+  scale_colour_manual(values = c(celeste, azul)) +
+  scale_linetype_manual(values = c("22", "solid")) +
+  scale_x_continuous(breaks = cuantas, limits = c(5, 58)) +
+  labs(x = "Número de variables, con 50 casos", y = "MSE")
+```
+
+- Solo las 5 primeras variables importan. Las demás **no aportan nada**.
+- Agregarlas mejora el ajuste a lo ya visto y **empeora** la predicción de lo nuevo.
+- El problema aparece **antes** de tener más variables que casos.
+
+\nota{Datos simulados, con OLS: 50 casos para entrenar y 1000 nuevos. Mediana de 100 repeticiones.}
+
+::: notes
+Con 5 variables, el MSE en datos nuevos es `r dec(ruido[2, 1], 1)`; con 45, `r dec(ruido[2, 6], 0)`. OLS le asigna un coeficiente a cada variable inútil, porque en esta muestra, por azar, algo se relaciona con Y. Con solo las 5 correctas funciona bien; en la práctica no sabemos cuáles son.
+:::
+
+## Entonces, ¿qué problema resuelve la regularización?
+
+| | **Variables muy parecidas** | **Muchas variables, pocos casos** |
+|:----------------------|:----------------------------|:----------------------------|
+| Qué falta | Verlas variar por separado | Casos para distinguirlas |
+| Qué pasa con OLS | Coeficientes inestables | Coeficientes inestables |
+| En una palabra | **Varianza** alta | **Varianza** alta |
+
+\medskip
+
+- Con OLS, los coeficientes pueden tomar **valores extremos** solo por la muestra que nos tocó.
+- La regularización **los mantiene más pequeños**. Así cambian menos de una muestra a otra.
+
+\definicion{Regularizar}{Aceptar un poco de sesgo para reducir bastante la varianza y predecir mejor.}
+
+::: notes
+Diapositiva clave: no avanzar hasta que quede claro. Pedir que alguien lo explique con sus palabras. Sesgo aquí significa que, en promedio, los coeficientes quedan más cerca de cero que los verdaderos. Lo que no hace: no descubre cuál es el aporte real de cada variable, porque esa información no está en los datos. Los coeficientes son más estables, no más verdaderos.
+:::
+
+## Penalizar la complejidad
+
+OLS solo busca reducir el error de entrenamiento. La regularización busca reducir **dos cosas a la vez**:
+
+$$
+\underbrace{\text{RSS}}_{\text{error}} \;+\; \lambda \times \underbrace{\text{tamaño de los coeficientes}}_{\text{complejidad}}
+$$
+
+- $\lambda$ (lambda) dice **cuánto pesa** la penalización. Lo elegimos nosotros.
+- **Mayor $\lambda$, mayor penalidad:** los coeficientes quedan más pequeños.
+- Con $\lambda = 0$ no hay penalidad: volvemos a **OLS**.
+
+\nota{Kleinberg et al. (2015), p. 492, presentan la misma idea. El intercepto no se penaliza: solo fija el nivel de $Y$.}
+
+::: notes
+Leer la fórmula en voz alta: quiero equivocarme poco y, además, tener coeficientes pequeños. Las dos metas compiten, y lambda dice cuánto importa la segunda. Un coeficiente solo queda grande si ayuda bastante a reducir el error. Ridge y LASSO usan esta misma fórmula: solo cambia cómo miden el tamaño.
+:::
+
+## El mismo polinomio, con penalidad
+
+```{r}
+#| include: false
+# Los mismos 24 casos de entrenamiento de la semana 4
+set.seed(2027)
+f <- function(x) sin(1.2 * x)
+simular <- function(n) { x <- seq(0, 5, length.out = n); data.frame(x, y = f(x) + rnorm(n, sd = 0.45)) }
+entrena <- simular(24)
+valida  <- simular(200)
+
+# Ridge escrito a mano: potencias de x estandarizadas con los datos de entrenamiento
+potencias <- function(x) outer(x / 5, 1:12, "^")
+media <- colMeans(potencias(entrena$x)); desv <- apply(potencias(entrena$x), 2, sd)
+estandar <- function(x) scale(potencias(x), center = media, scale = desv)
+coeficientes <- function(lambda, grado = 12) {
+  Z <- estandar(entrena$x)[, 1:grado]
+  if (lambda == 0) return(qr.solve(Z, entrena$y - mean(entrena$y), tol = 1e-14))
+  as.vector(solve(crossprod(Z) + lambda * diag(grado), crossprod(Z, entrena$y - mean(entrena$y))))
+}
+polinomio <- function(lambda, x) {
+  if (lambda == 0) return(predict(lm(y ~ poly(x, 12), data = entrena), data.frame(x)))
+  as.vector(mean(entrena$y) + estandar(x) %*% coeficientes(lambda))
+}
+penas <- c(0, 0.01, 100)
+titulos <- c("Sin penalidad: OLS", "Penalidad moderada", "Penalidad muy alta")
+error_pen <- sapply(penas, function(l) c(mse(entrena$y, polinomio(l, entrena$x)),
+                                              mse(valida$y, polinomio(l, valida$x))))
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 1.52
+malla  <- seq(0, 5, length.out = 300)
+curvas <- do.call(rbind, lapply(1:3, function(i)
+  data.frame(x = malla, y = polinomio(penas[i], malla), panel = factor(titulos[i], levels = titulos))))
+ggplot(curvas, aes(x, y)) +
+  geom_line(aes(y = f(x)), colour = gris, linetype = "dashed", linewidth = 0.6) +
+  geom_point(data = entrena, colour = celeste, size = 1.4) +
+  geom_line(colour = azul, linewidth = 0.8) +
+  facet_wrap(~ panel) + coord_cartesian(ylim = c(-2.2, 2.2)) +
+  labs(x = "X", y = "Y")
+```
+
+| **MSE** | **Sin penalidad** | **Moderada** | **Muy alta** |
+|:-----------------|:---------------|:-----------------|:-----------------|
+| Entrenamiento | `r dec(error_pen[1, 1])` | `r dec(error_pen[1, 2])` | `r dec(error_pen[1, 3])` |
+| Validación | `r dec(error_pen[2, 1])` | `r dec(error_pen[2, 2])` | `r dec(error_pen[2, 3])` |
+
+Las tres usan **las mismas 12 variables**: solo cambia la penalidad.
+
+\nota{Datos simulados: los mismos de la semana 4. Grado 12 con penalización L2. Punteada: $f$.}
+
+::: notes
+Diapositiva central del primer bloque. En la semana 4 el grado 12 era el modelo sobreajustado. Aquí no le quitamos variables: limitamos el tamaño de sus coeficientes. Con una penalidad muy alta la curva se aplana y aparece el subajuste.
+:::
+
+## Qué pasa cuando sube $\lambda$
+
+| | $\lambda = 0$ | $\lambda$ **moderado** | $\lambda$ **muy alto** |
+|:------------------|:-------------------|:-------------------|:-------------------|
+| Coeficientes | Los de OLS | Más pequeños | Casi cero |
+| Sesgo | El menor | Algo mayor | Alto |
+| Varianza | La mayor | Menor | Muy baja |
+| Resultado | Sobreajuste | El punto medio | Subajuste |
+
+\medskip
+
+- Subir $\lambda$ **no siempre mejora** la predicción. Mejora mientras la varianza baje más de lo que sube el sesgo al cuadrado.
+- Con $\lambda$ muy alto, el modelo predice casi lo mismo para todos: **el promedio**.
+
+::: notes
+Conectar con la semana 4: predecir siempre el promedio era el punto de referencia del R2. La regularización se mueve entre dos extremos conocidos: OLS y el promedio.
+:::
+
+## Regresión Ridge (penalización L2)
+
+Mide el tamaño con la **suma de los coeficientes al cuadrado**:
+
+$$
+\min_{\beta}\;\; \text{RSS} + \lambda \textstyle\sum_{j=1}^{p}\beta_j^2
+$$
+
+- **Encoge** los coeficientes (*shrinkage*): los acerca a cero, pero no los vuelve cero.
+- El cuadrado castiga mucho a los grandes y casi nada a los pequeños. Por eso prefiere **repartir** entre variables parecidas.
+- Siempre da **una única solución** para cada $\lambda > 0$, incluso con multicolinealidad perfecta o con $n < p$.
+- El modelo final conserva **todas** las variables.
+
+\nota{James et al. (2021), sección 6.2.1.}
+
+::: notes
+Ejemplo del cuadrado: pasar un coeficiente de 3 a 2 baja la penalidad en 5 (de 9 a 4); pasar de 1 a 0 la baja solo en 1. Cerca de cero ya casi no hay nada que ganar y por eso no llega. Fórmula, solo si preguntan: beta = (X'X + lambda I)^-1 X'y. Buen momento para la pausa de 10 minutos.
+:::
+
+## LASSO (penalización L1)
+
+Mide el tamaño con la **suma de los valores absolutos**:
+
+$$
+\min_{\beta}\;\; \text{RSS} + \lambda \textstyle\sum_{j=1}^{p}|\beta_j|
+$$
+
+- También **encoge** los coeficientes.
+- Además, puede volver algunos **exactamente cero**: esas variables salen del modelo. Por eso se dice que hace **selección de variables**.
+- El modelo final suele usar **menos** variables y es más fácil de comunicar.
+- Que elija una variable significa que ayudó a predecir, **no que sea una causa**.
+
+\nota{LASSO: \textit{least absolute shrinkage and selection operator}. James et al. (2021), sección 6.2.2.}
+
+::: notes
+Ejemplo de política: una ficha para focalizar hogares con 10 preguntas en vez de 60. Error frecuente: presentar las variables elegidas como los determinantes del fenómeno. Con variables muy parecidas, otra muestra puede llevar a elegir otra. Tampoco se leen como en OLS los coeficientes que quedan: están encogidos. A diferencia de Ridge, no hay una fórmula directa: el software lo resuelve por aproximaciones sucesivas. Tibshirani (2015) estudia una familia de esos algoritmos. Existe una combinación de ambas penalizaciones, elastic net, que no vemos en el curso.
+:::
+
+## Cómo reduce cada uno
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.5
+#| fig-height: 2.5
+b <- seq(-3, 3, length.out = 301)
+reglas <- data.frame(b = rep(b, 2), final = c(b / 2, sign(b) * pmax(abs(b) - 0.5, 0)),
+                     metodo = rep(c("Ridge", "LASSO"), each = 301))
+ggplot(reglas, aes(b, final, colour = metodo)) +
+  geom_abline(colour = gris, linetype = "dashed") +
+  geom_hline(yintercept = 0, colour = gris, linewidth = 0.3) +
+  geom_line(linewidth = 0.9) +
+  annotate("text", x = c(2.1, 2.05, 1.2), y = c(2.8, 0.45, 1.35), label = c("OLS", "Ridge", "LASSO"),
+           colour = c(gris, azul, naranja), hjust = c(1, 0, 1), family = "serif", size = 3.8) +
+  scale_colour_manual(values = c(Ridge = azul, LASSO = naranja)) +
+  coord_cartesian(ylim = c(-3, 3)) +
+  labs(x = "Coeficiente de OLS", y = "Coeficiente final")
+```
+:::
+
+::: {.column width="53%"}
+- **Ridge** reduce en **proporción**: el mismo porcentaje a todos.
+- **LASSO** resta una **cantidad fija**: la misma a todos.
+
+| **OLS** | **Ridge: 50%** | **LASSO:** $-0{,}5$ |
+|:--------|:--------------|:-------------|
+| 3,0 | 1,5 | 2,5 |
+| 0,8 | 0,4 | 0,3 |
+| 0,3 | 0,15 | **0** |
+:::
+::::
+
+Con Ridge, la mitad de algo pequeño sigue siendo **algo**. Con LASSO, 0,3 es menos que 0,5: queda en **cero**.
+
+\nota{Esquema. Es exacto solo si las variables están estandarizadas y no se correlacionan entre sí.}
+
+::: notes
+Diapositiva central de la comparación. Pedir que calculen la última fila antes de mostrarla. Cuánto se reduce lo fija lambda. Con variables correlacionadas el resultado es menos ordenado, pero la intuición se mantiene. James et al. muestran este caso en la sección 6.2.2 y también una figura geométrica, con un rombo y un círculo, que dice lo mismo.
+:::
+
+## Los coeficientes a medida que sube $\lambda$
+
+```{r}
+#| include: false
+# 100 casos y 8 variables: 4 importan (3; -2; 1; 0,5) y 4 no
+set.seed(2027)
+X8 <- matrix(rnorm(100 * 8), 100)
+y8 <- as.vector(X8 %*% c(3, -2, 1, 0.5, 0, 0, 0, 0) + rnorm(100, sd = 2))
+camino <- function(alpha, nombre, desde, hasta) {
+  m <- glmnet(X8, y8, alpha = alpha, lambda = exp(seq(hasta, desde, length.out = 150)))
+  data.frame(loglam = rep(log(m$lambda), each = 8), beta = as.vector(as.matrix(m$beta)),
+             variable = factor(1:8), metodo = nombre)
+}
+caminos <- rbind(camino(0, "Ridge", -4, 6), camino(1, "LASSO", -5, 1.5))
+caminos$metodo <- factor(caminos$metodo, levels = c("Ridge", "LASSO"))
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 2.15
+ggplot(caminos, aes(loglam, beta, group = variable, colour = as.integer(variable) <= 4)) +
+  geom_hline(yintercept = 0, colour = gris, linetype = "dotted") +
+  geom_line(linewidth = 0.7) + facet_wrap(~ metodo, scales = "free_x") +
+  scale_colour_manual(values = c("TRUE" = azul, "FALSE" = naranja)) +
+  labs(x = expression(log(lambda) * ":  mayor penalidad hacia la derecha"), y = "Coeficiente")
+```
+
+- Cada línea es una variable. **Azul:** importa. **Naranja:** no importa.
+- **Ridge:** se acercan a cero juntas. **LASSO:** llegan a cero una por una.
+
+\nota{Datos simulados: 100 casos y 8 variables, de las cuales importan 4.}
+
+::: notes
+Pedir que tracen una línea vertical en cualquier punto: eso es un modelo. Preguntar cuántas variables tiene cada uno. Las escalas horizontales son distintas: el mismo valor de lambda no significa lo mismo en Ridge y en LASSO.
+:::
+
+## Importante: estandarizar
+
+La penalización mira el **tamaño** del coeficiente, y ese tamaño depende de la unidad de la variable. Antes de penalizar, ponemos todas en la misma escala:
+
+$$
+z_{ij} = \frac{x_{ij} - \bar{x}_j}{s_j}
+$$
+
+- Todas quedan con media 0 y varianza 1: la penalidad es **comparable**.
+- La media y la desviación se calculan **solo con el entrenamiento**. Usar todos los datos es *data leakage*.
+- **No** convierte a los coeficientes en una medida de importancia: siguen encogidos y dependen de qué otras variables hay en el modelo.
+
+\nota{En R, el paquete \texttt{glmnet} estandariza por defecto y devuelve los coeficientes en la unidad original.}
+
+::: notes
+En la validación cruzada, la estandarización se repite dentro de cada ronda, con los grupos de entrenamiento. cv.glmnet ya lo hace así. Si uno estandariza a mano antes de partir los datos, hay una filtración: suele ser pequeña, pero es un mal hábito.
+:::
+
+## ¿Cómo escogemos $\lambda$?
+
+$\lambda$ no se estima junto con los coeficientes: es un **hiperparámetro**, lo elegimos nosotros. ¿Cómo? Con validación cruzada:
+
+1. Dividimos los datos de entrenamiento en $K$ grupos (*folds*).
+2. Para **cada valor** de $\lambda$, entrenamos con $K - 1$ grupos y medimos el error en el que quedó fuera.
+3. Repetimos con cada grupo y promediamos el error de cada $\lambda$.
+4. Elegimos el $\lambda$ de menor error y **reentrenamos** con todos los datos de entrenamiento.
+
+\medskip
+
+El error final se reporta con el set de **evaluación**, que no participó en nada de esto.
+
+\nota{¿Por qué no elegirlo con el error de entrenamiento? Porque siempre ganaría $\lambda = 0$.}
+
+::: notes
+Es la misma validación cruzada de la semana 3; solo cambia qué se compara. Antes comparábamos grados del polinomio; ahora, valores de lambda. Los grupos deben respetar la estructura de los datos: si hay conglomerados o colegios, van completos en un mismo grupo.
+:::
+
+## La curva en U, ahora con $\lambda$
+
+```{r}
+#| include: false
+# 80 casos, 40 variables, importan 5
+set.seed(2027)
+X40 <- matrix(rnorm(80 * 40), 80)
+y40 <- rowSums(X40[, 1:5]) + rnorm(80, sd = 2)
+cv40 <- cv.glmnet(X40, y40, foldid = rep(1:10, 8), lambda = exp(seq(0.6, -5, length.out = 60)))
+curva <- data.frame(l = log(cv40$lambda), cv = cv40$cvm,
+                    ent = sapply(cv40$lambda, function(s) mse(y40, predict(cv40$glmnet.fit, X40, s = s))))
+l_min <- log(cv40$lambda.min); l_1se <- log(cv40$lambda.1se)
+n_min <- cv40$nzero[cv40$index[1]]; n_1se <- cv40$nzero[cv40$index[2]]
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 2.0
+tope <- max(curva$cv)
+ggplot(curva, aes(l)) +
+  geom_vline(xintercept = l_min, colour = naranja, linetype = "dotted") +
+  geom_line(aes(y = ent), colour = celeste, linetype = "22", linewidth = 0.8) +
+  geom_line(aes(y = cv), colour = azul, linewidth = 0.8) +
+  geom_point(aes(y = cv), colour = azul, size = 1.2) +
+  annotate("text", x = 0.7, y = c(tail(curva$ent[order(curva$l)], 1) - 0.7, tope + 0.3),
+           label = c("Entrenamiento", "Validación cruzada"), hjust = 0, family = "serif", size = 3.7) +
+  annotate("text", x = c(-4.9, 0.5), y = tope + 1.6, label = c("Más complejo", "Más simple"),
+           hjust = c(0, 1), family = "serif", size = 3.7, colour = gris) +
+  scale_x_continuous(limits = c(-5, 2.4), breaks = -5:0) +
+  scale_y_continuous(limits = c(0, tope + 2)) +
+  labs(x = expression(log(lambda)), y = "MSE")
+```
+
+- Es la curva de la semana 4 **al revés**: a la derecha hay **menos** complejidad.
+- Cada $\lambda$ nos da un punto aproximado y buscamos **el fondo**.
+- Si varios tienen un error parecido, se suele preferir **el más simple**.
+
+\nota{Datos simulados: LASSO con 80 casos y 40 variables, de las cuales importan 5.}
+
+::: notes
+En el mínimo, LASSO conserva `r n_min` variables, aunque solo importan 5: elegir lambda para predecir no garantiza recuperar las variables verdaderas. Regla habitual para preferir el más simple: tomar el lambda más alto cuyo error esté a un error estándar del mínimo. Aquí deja `r n_1se` variables. En glmnet son lambda.min y lambda.1se.
+:::
+
+## ¿Cuál usar?
+
+| **Criterio** | **Ridge** | **LASSO** |
+|:-------------------|:----------------------------|:----------------------------|
+| Coeficientes | Se acercan a cero, sin llegar | Algunos llegan a cero |
+| Variables parecidas | Reparte entre ellas | Tiende a quedarse con una |
+| Conviene cuando | Muchas aportan un poco | Pocas aportan mucho |
+
+```{r}
+#| include: false
+# 60 casos, 40 variables. Señal concentrada en 3 variables o repartida entre las 40
+set.seed(2027)
+duelo <- function(beta) rowMeans(replicate(60, {
+  X <- matrix(rnorm(60 * 40), 60);      y  <- X %*% beta + rnorm(60, sd = 2)
+  Xn <- matrix(rnorm(1000 * 40), 1000); yn <- Xn %*% beta + rnorm(1000, sd = 2)
+  g <- rep(1:10, 6)
+  c(mse(yn, cbind(1, Xn) %*% lm.fit(cbind(1, X), y)$coefficients),
+    mse(yn, predict(cv.glmnet(X, y, alpha = 0, foldid = g), Xn, s = "lambda.min")),
+    mse(yn, predict(cv.glmnet(X, y, alpha = 1, foldid = g), Xn, s = "lambda.min")))
+}))
+pocas <- duelo(rep(c(2, 0), c(3, 37))); todas <- duelo(rep(0.5, 40))
+```
+
+\medskip
+
+| **MSE en datos nuevos** | **OLS** | **Ridge** | **LASSO** |
+|:------------------------------|:---------|:---------|:---------|
+| Importan 3 de 40 variables | `r dec(pocas[1], 1)` | `r dec(pocas[2], 1)` | **`r dec(pocas[3], 1)`** |
+| Las 40 aportan un poco | `r dec(todas[1], 1)` | **`r dec(todas[2], 1)`** | `r dec(todas[3], 1)` |
+
+No sabemos en qué caso estamos: **comparamos ambos** con validación cruzada.
+
+\nota{Datos simulados: 60 casos para entrenar. Promedio de 60 repeticiones.}
+
+## Penalizar una regresión logística
+
+Si $Y$ es sí o no, el error **ya no es el RSS**. El resto no cambia:
+
+\vspace{-3mm}
+
+$$
+\text{Error de las probabilidades} \;+\; \lambda \times \text{tamaño de los coeficientes}
+$$
+
+El error crece si dimos **poca probabilidad a lo que ocurrió**. Si desertó:
+
+| **Probabilidad estimada de desertar** | **0,9** | **0,5** | **0,1** |
+|:---------------------------------------|:-------|:-------|:-------|
+| Error | `r dec(-log(0.9))` | `r dec(-log(0.5))` | `r dec(-log(0.1))` |
+
+- Ridge y LASSO hacen **lo mismo que antes** con los coeficientes.
+- $\lambda$ se elige con validación cruzada. Luego falta otra decisión: **el umbral**.
+
+\nota{Error: $-\log(\text{probabilidad de lo que ocurrió})$. Es lo que ya minimiza la logística de la semana 2.}
+
+::: notes
+Preguntar primero cuál de las tres predicciones es peor. Quien recuerde GLM reconocerá la log-verosimilitud con signo negativo. No confundir los dos números que elegimos: lambda se decide al entrenar el modelo y el umbral, al usarlo. Con eventos raros, cuidar que cada grupo de la validación cruzada tenga desertores. En R: glmnet con family = "binomial".
+:::
+
+## Un caso real: ¿a quién no operar?
+
+Una prótesis de cadera o rodilla exige meses de recuperación. ¿A quién le servirá?
+
+| **Elemento** | **Kleinberg et al. (2015)** |
+|:----------------|:--------------------------------------------------------------|
+| Qué se predice | Si el paciente muere entre 1 y 12 meses después |
+| Modelo | Logística con penalización **L1** (LASSO) |
+| Variables | Más de 3300, todas **anteriores** a la operación |
+| Elección de $\lambda$ | Validación cruzada de 10 grupos, solo con entrenamiento |
+| Evaluación | 65 395 casos para entrenar y 32 695 reservados |
+
+\medskip
+
+¿Qué haría distinto un médico con esta predicción? ¿A quién perjudica cada error?
+
+\nota{Kleinberg et al. (2015), pp. 493--494. Es la lectura de la semana 1.}
+
+::: notes
+La operación solo vale la pena si el paciente vive lo suficiente para aprovecharla. Sirve como modelo de lectura crítica para el trabajo final: pedir que ubiquen en la tabla cada idea de las semanas 3, 4 y 5. Usar solo variables anteriores a la operación evita data leakage. Discutir los errores: un falso positivo le niega la operación a alguien que sí la habría aprovechado. Y retomar la semana 1: mayor riesgo no es lo mismo que menor beneficio. Aviso: el texto (p. 493) y la tabla 1 (p. 494) dan cifras distintas de mortalidad para el 1% de mayor riesgo; por eso no se citan aquí.
+:::
+
+## ¿Los coeficientes siguen siendo interpretables?
+
+**No como en OLS.** Con Ridge o LASSO, un coeficiente ya no nos dice cuánto cambia $Y$ cuando cambia $X$.
+
+- **Están encogidos a propósito:** la penalización los acerca a cero.
+- **Dependen de $\lambda$:** con otra penalidad, los mismos datos dan otros coeficientes. En LASSO, incluso otras variables.
+- **$\lambda$ se eligió para predecir bien $Y$**, no para estimar bien cada $\beta$.
+
+\medskip
+
+Perdemos interpretación a cambio de **estabilidad** y mejor predicción. Si la pregunta es sobre $\beta$, este no es el método.
+
+::: notes
+Retoma la semana 3: una misma regresión, dos preguntas. Aquí ya elegimos la segunda, mirar Y. Si preguntan: los coeficientes sí muestran cómo calcula el modelo su predicción, pero no son una estimación confiable de la relación entre X e Y. Tampoco valen los errores estándar y valores p habituales. Existen métodos que usan LASSO para hacer inferencia, con pasos adicionales; no los vemos en el curso.
+:::
+
+## Para cerrar
+
+- Con OLS, los coeficientes pueden ser **inestables**. Regularizar limita su tamaño y reduce la **varianza**.
+- Ayuda con **variables muy parecidas** o con **muchas variables y pocos casos**.
+- **Ridge** encoge y reparte. **LASSO** encoge y selecciona.
+- $\lambda$ se elige con **validación cruzada**, buscando el fondo de la curva.
+- Que LASSO elija una variable **no la convierte en causa**.
+
+\definicion{Para la próxima semana}{Si solo podemos acompañar a algunos estudiantes, ¿a quiénes elegimos y con qué datos?}
+
+\nota{Lecturas: Minedu (2023, 2024), sobre Alerta Escuela; Adelman et al. (2018).}

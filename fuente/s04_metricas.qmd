@@ -654,6 +654,6 @@ Pendiente: el análisis todavía no está hecho. Respuesta: al subir el corte en
 - El **AUC** dice si el modelo ordena bien. El **umbral** convierte ese orden en una decisión.
 - La métrica se elige según **quién sale perjudicado** con cada error.
 
-\definicion{Para la próxima semana}{¿Y si le ponemos un precio a la complejidad mientras entrenamos el modelo?}
+\definicion{Para la próxima semana}{¿Y si penalizamos la complejidad mientras entrenamos el modelo?}
 
 \nota{Lectura: James et al. (2021), cap. 6.}
