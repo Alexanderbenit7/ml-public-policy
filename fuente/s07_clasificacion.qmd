@@ -1,0 +1,848 @@
+---
+title: "Algoritmos de clasificación"
+subtitle: "Semana 7, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- El problema: clases que una recta no separa bien
+- *k Nearest Neighbours* (kNN): clasificar por vecindad
+- La maldición de la dimensionalidad
+- *Support Vector Machine* (SVM): margen, vectores de soporte y C
+- Fronteras curvas: kernels y gamma
+- Un caso real: lenguaje e ideología en el Senado de Estados Unidos
+- Cierre
+
+\nota{Lecturas: James et al. (2021), caps. 2 y 9; Diermeier et al. (2012).}
+
+::: notes
+Tiempos sugeridos (150 min): el problema, 10 min; kNN y dimensionalidad, 55 min; pausa, 10 min; SVM, 45 min; comparación y artículo, 25 min; cierre, 5 min.
+:::
+
+```{r}
+#| include: false
+# Preparación común. Todos los datos de los gráficos son simulados.
+library(ggplot2)
+library(class)                             # kNN (viene con R)
+library(e1071)                             # SVM
+options(OutDec = ",")                      # coma decimal
+azul <- "#17375E"; celeste <- "#4A8FD6"; claro <- "#DCE8F5"
+gris <- "#7A8696"; naranja <- "#D9731A"
+theme_set(theme_classic(base_size = 11, base_family = "serif") +
+            theme(strip.background = element_blank(),
+                  strip.text = element_text(colour = azul, size = 11),
+                  legend.position = "none"))
+dec <- function(x, d = 2) format(round(x, d), nsmall = d)
+pct <- function(x) paste0(round(100 * x), "%")
+
+# Las dos clases siempre se ven igual: A, círculo celeste; B, triángulo naranja
+clases <- list(scale_colour_manual(values = c(A = celeste, B = naranja)),
+               scale_shape_manual(values = c(A = 16, B = 17)),
+               scale_fill_manual(values = c(A = celeste, B = naranja)))
+
+# Datos con una frontera curva: 200 casos para entrenar y 4000 nuevos
+simular <- function(n) {
+  x1 <- runif(n, -3, 3); x2 <- runif(n, -3, 3)
+  p <- plogis(1.5 * (x2 - 1.6 * sin(1.3 * x1)))
+  data.frame(x1, x2, y = factor(ifelse(rbinom(n, 1, p) == 1, "A", "B")))
+}
+set.seed(2027)
+entrena <- simular(200)
+nuevos  <- simular(4000)
+malla   <- expand.grid(x1 = seq(-3, 3, length.out = 150), x2 = seq(-3, 3, length.out = 150))
+vars    <- c("x1", "x2")
+error   <- function(pred, datos) mean(pred != datos$y)
+
+# Título de panel con el error de entrenamiento y el de datos nuevos
+con_error <- function(titulo, e) paste0(titulo, "\nEntrenamiento: ", pct(e[1, ]),
+                                        "\nDatos nuevos: ", pct(e[2, ]))
+# Dibuja las zonas que un modelo asigna a cada clase, un panel por modelo
+zonas <- function(predicciones, titulos) {
+  d <- do.call(rbind, lapply(seq_along(titulos), function(i)
+    data.frame(malla, y = predicciones[[i]], panel = factor(titulos[i], levels = titulos))))
+  ggplot(d, aes(x1, x2)) +
+    geom_raster(aes(fill = y), alpha = 0.22) +
+    geom_contour(aes(z = as.numeric(y == "A")), breaks = 0.5, colour = azul, linewidth = 0.6) +
+    geom_point(data = entrena, aes(colour = y, shape = y), size = 0.9) +
+    facet_wrap(~ panel) + clases + coord_fixed(ratio = 0.8, expand = FALSE) +
+    labs(x = "Variable 1", y = "Variable 2") +
+    theme(axis.text = element_blank(), axis.ticks = element_blank(), panel.spacing = unit(6, "mm"))
+}
+```
+
+## Objetivos de la sesión
+
+- Entender cómo clasifica **kNN**, un algoritmo basado en similitud y vecindad, y qué hace $k$.
+- Entender por qué tener muchas variables dificulta encontrar casos parecidos.
+- Entender cómo clasifica **SVM**, que busca el mayor margen entre clases, y qué hacen C y el kernel.
+- Conocer los límites de cada uno para saber cuándo conviene.
+
+\definicion{La pregunta de hoy}{¿Cómo clasificamos un caso nuevo cuando una recta no separa bien las clases?}
+
+## El problema: una recta no siempre alcanza
+
+```{r}
+#| include: false
+logistica <- glm(y == "A" ~ x1 + x2, data = entrena, family = binomial)
+clase_log <- function(datos) factor(ifelse(predict(logistica, datos) > 0, "A", "B"), levels = c("A", "B"))
+error_log <- error(clase_log(nuevos), nuevos)
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="42%"}
+```{r}
+#| fig-width: 3.2
+#| fig-height: 2.3
+zonas(list(clase_log(malla)), "Regresión logística")
+```
+:::
+
+::: {.column width="55%"}
+- Cada punto es un caso. Su forma y su color indican la **clase**.
+- Una logística con estas dos variables separa las clases con **una recta**.
+- Aquí la frontera es curva: la recta falla en `r pct(error_log)` de los casos nuevos.
+- Hoy vemos dos algoritmos que pueden trazar **otras fronteras**.
+:::
+::::
+
+\definicion{Frontera de decisión}{La línea donde cambia la clase que predice el modelo.}
+
+\nota{Datos simulados: 200 casos para entrenar y 4000 nuevos.}
+
+::: notes
+Preguntar primero dónde trazarían ellos la frontera. Hablamos de una logística con umbral fijo, por ejemplo 0,5. Se le pueden agregar potencias e interacciones, y entonces la frontera también se curva, pero hay que decidir cuáles. Aun la mejor frontera posible falla en algunos casos: hay error irreducible, como en la semana 3.
+:::
+
+## kNN: buscar los casos más parecidos
+
+```{r}
+#| include: false
+# Ejemplo pequeño: un caso nuevo y sus 3 vecinos
+mini <- data.frame(x1 = c(1.0, 1.6, 2.1, 3.0, 2.6, 4.3, 4.4, 4.0, 5.0, 1.2),
+                   x2 = c(3.9, 2.8, 4.4, 3.5, 2.2, 4.1, 2.0, 1.1, 3.0, 1.3),
+                   y  = c("A", "A", "A", "A", "B", "B", "B", "B", "B", "A"))
+nuevo <- c(2.8, 3.0)
+d_mini <- sqrt((mini$x1 - nuevo[1])^2 + (mini$x2 - nuevo[2])^2)
+cerca <- order(d_mini)[1:3]
+radio <- mean(sort(d_mini)[3:4]); ang <- seq(0, 2 * pi, length.out = 100)
+circulo <- data.frame(x1 = nuevo[1] + radio * cos(ang), x2 = nuevo[2] + radio * sin(ang))
+stopifnot(sum(mini$y[cerca] == "A") == 2)
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.4
+#| fig-height: 2.6
+ggplot(mini, aes(x1, x2)) +
+  geom_polygon(data = circulo, fill = claro, colour = gris, linetype = "dashed", linewidth = 0.4) +
+  geom_segment(data = mini[cerca, ], aes(xend = nuevo[1], yend = nuevo[2]), colour = gris) +
+  geom_point(aes(colour = y, shape = y), size = 3) +
+  annotate("point", x = nuevo[1], y = nuevo[2], shape = 4, size = 3.2, stroke = 1.3) +
+  annotate("text", x = nuevo[1] - 0.12, y = nuevo[2] - 0.3, label = "nuevo", family = "serif", size = 3.5) +
+  clases + coord_equal(xlim = c(0.6, 5.3), ylim = c(0.8, 4.7)) +
+  labs(x = "Variable 1", y = "Variable 2") +
+  theme(axis.text = element_blank(), axis.ticks = element_blank())
+```
+:::
+
+::: {.column width="53%"}
+Llega un caso nuevo. Conocemos sus $X$, pero no su clase.
+
+1. Calculamos la **distancia** a todos los casos de entrenamiento.
+2. Escogemos los $k$ **más cercanos**.
+3. Asignamos la clase que **más se repite** entre ellos.
+
+\medskip
+
+Con $k = 3$: dos círculos y un triángulo. Predicción: **círculo**.
+:::
+::::
+
+No estima coeficientes: **guarda los datos** y compara cada caso nuevo con ellos.
+
+\nota{Esquema con datos ilustrativos. James et al. (2021), cap. 2.}
+
+::: notes
+Se le llama lazy algorithm porque casi todo el trabajo ocurre al predecir, no al entrenar. La lógica ya la usan en política comparada: comparar un caso con los más similares. No hay coeficientes que interpretar.
+:::
+
+## ¿Qué significa estar cerca?
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.4
+#| fig-height: 2.25
+ggplot() +
+  annotate("segment", x = c(45, 55), y = c(35, 35), xend = c(55, 55), yend = c(35, 40),
+           colour = gris, linetype = "dashed") +
+  annotate("segment", x = 45, y = 35, xend = 55, yend = 40, colour = azul, linewidth = 1) +
+  annotate("point", x = c(45, 55), y = c(35, 40), size = 3, colour = c("black", celeste), shape = c(4, 16), stroke = 1.3) +
+  annotate("text", x = c(44.4, 55.3, 50, 55.7, 48.9), y = c(34.2, 41, 34.2, 37.5, 38.4),
+           label = c("País nuevo", "País A", "10", "5", "11,18"), family = "serif", size = 3.8,
+           colour = c("black", "black", gris, gris, azul)) +
+  coord_equal(xlim = c(42.5, 57.5), ylim = c(33, 42)) +
+  labs(x = "Libertad de expresión", y = "Elecciones transparentes")
+```
+:::
+
+::: {.column width="53%"}
+Usamos la **distancia euclidiana**: la distancia en línea recta.
+
+- En libertad de expresión difieren en **10** puntos.
+- En elecciones transparentes, en **5**.
+
+$$
+\sqrt{10^2 + 5^2} = \sqrt{125} \approx 11{,}18
+$$
+:::
+::::
+
+\medskip
+
+A **menor distancia**, más parecidos son dos casos en **todas sus variables a la vez**. Con más variables, se suma un término por cada una.
+
+\nota{Datos ilustrativos. Es el teorema de Pitágoras.}
+
+## Ejemplo: ¿democracia o autoritarismo?
+
+Conocemos el régimen de cinco países. Es nuestro conjunto de **entrenamiento**:
+
+| **País** | **Libertad de expresión** | **Elecciones transparentes** | **Régimen** |
+|:----|:--------------------------|:----------------------------|:----------------|
+| A | 55 | 40 | Democracia |
+| B | 30 | 20 | Autoritarismo |
+| C | 60 | 45 | Democracia |
+| D | 25 | 15 | Autoritarismo |
+| E | 35 | 25 | Autoritarismo |
+
+\medskip
+
+Llega un **país nuevo**, con **45** y **35**. ¿Cuál será su régimen político?
+
+\nota{Datos ilustrativos. Las $X$ son parte del concepto de democracia: aquí medimos, no anticipamos.}
+
+::: notes
+Dejar que respondan antes de calcular. La nota es importante para una audiencia de ciencia política: si las X son componentes del concepto Y, predecir Y es casi circular. Sirve para clasificar países sin codificar, no para saber qué produce una democracia ni para anticipar una transición. Preguntar qué variables usarían para anticipar el régimen dentro de cinco años.
+:::
+
+## Calculamos las distancias y votamos
+
+| **País** | **Cálculo** | **Distancia** | **Régimen** | **¿Vota?** |
+|:-------|:--------------------|:-----------|:----------------|:---------|
+| A | $\sqrt{10^2 + 5^2}$ | **11,18** | Democracia | **Sí** |
+| E | $\sqrt{10^2 + 10^2}$ | **14,14** | Autoritarismo | **Sí** |
+| C | $\sqrt{15^2 + 10^2}$ | **18,03** | Democracia | **Sí** |
+| B | $\sqrt{15^2 + 15^2}$ | 21,21 | Autoritarismo | No |
+| D | $\sqrt{20^2 + 20^2}$ | 28,28 | Autoritarismo | No |
+
+\medskip
+
+- Con $k = 3$, los vecinos son A, E y C. Gana **democracia**, 2 a 1.
+- También es una **proporción**: 2 de 3 vecinos, 0,67. Con ella podemos mover el **umbral**.
+
+\nota{Datos ilustrativos, del país más cercano al más lejano. $k = 3$.}
+
+::: notes
+Con la proporción también se puede calcular el ROC AUC, como en la semana 4. Es una estimación gruesa de la probabilidad: con k = 3 solo puede valer 0, 1/3, 2/3 o 1. Las diferencias van sin signo porque se elevan al cuadrado.
+:::
+
+## ¿Y si cambiamos $k$?
+
+El mismo país nuevo, los mismos datos:
+
+| $k$ | **Vecinos** | **Democracia** | **Autoritarismo** | **Predicción** |
+|:-----|:-----------------|:--------------|:-----------------|:------------------|
+| 1 | A | 1 | 0 | Democracia |
+| 3 | A, E, C | 2 | 1 | Democracia |
+| 5 | A, E, C, B, D | 2 | 3 | **Autoritarismo** |
+
+\medskip
+
+- La predicción **depende de $k$**. Lo elegimos nosotros: es un **hiperparámetro**.
+- Con $k = 5$ votan **todos**. Cualquier país nuevo recibiría la misma respuesta.
+- Con dos clases, conviene un $k$ **impar** para evitar empates.
+
+\nota{Datos ilustrativos.}
+
+::: notes
+Un país nuevo idéntico al A también saldría autoritario. Usar todos los casos equivale a predecir siempre la clase mayoritaria: el mismo punto de referencia de la semana 4. Es el equivalente, en clasificación, de predecir siempre el promedio.
+:::
+
+## Lo que hace $k$ con la frontera
+
+```{r}
+#| include: false
+ks <- c(1, 15, 151)
+vecinos <- function(datos, k) knn(entrena[vars], datos[vars], entrena$y, k)
+set.seed(2027)
+zonas_k <- lapply(ks, function(k) vecinos(malla, k))
+error_k <- sapply(ks, function(k) c(error(vecinos(entrena, k), entrena), error(vecinos(nuevos, k), nuevos)))
+```
+
+```{r}
+#| fig-width: 7.6
+#| fig-height: 2.35
+zonas(zonas_k, con_error(paste("k =", ks), error_k)) + labs(x = NULL, y = NULL)
+```
+
+- **$k$ muy pequeño:** sigue a cada punto. Varianza alta, **sobreajuste**.
+- **$k$ muy grande:** ignora lo que pasa cerca. Sesgo alto, **subajuste**.
+
+\nota{Datos simulados: los mismos 200 casos y 4000 nuevos. Se muestra el \% de casos mal clasificados.}
+
+::: notes
+Preguntar por qué con k = 1 el error de entrenamiento es cero: el vecino más cercano de cada caso es él mismo. Señalar las islas del primer panel: son casos ruidosos que el modelo memorizó. Que un k sea grande o pequeño depende del número de casos: 151 es mucho con 200, pero poco con 100 000.
+:::
+
+## ¿Cómo escogemos $k$?
+
+```{r}
+#| include: false
+# Validación cruzada de 10 grupos, repetida 20 veces para que la curva sea más estable
+ks_cv <- c(1, 3, 5, 7, 11, 15, 21, 31, 45, 65, 95, 125, 151)
+set.seed(2027)
+una_cv <- function() {
+  g <- sample(rep(1:10, 20))
+  sapply(ks_cv, function(k) mean(sapply(1:10, function(j)
+    mean(knn(entrena[g != j, vars], entrena[g == j, vars], entrena$y[g != j], k) != entrena$y[g == j]))))
+}
+err_cv  <- rowMeans(replicate(20, una_cv()))
+err_ent <- sapply(ks_cv, function(k) error(vecinos(entrena, k), entrena))
+mejor_k <- ks_cv[which.min(err_cv)]
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.95
+series <- c("Entrenamiento", "Validación cruzada")
+d <- data.frame(k = rep(ks_cv, 2), e = 100 * c(err_ent, err_cv), serie = rep(series, each = length(ks_cv)))
+ggplot(d, aes(k, e, colour = serie)) +
+  geom_vline(xintercept = mejor_k, colour = naranja, linetype = "dotted") +
+  geom_line(aes(linetype = serie), linewidth = 0.8) + geom_point(size = 1.6) +
+  annotate("text", x = c(2.2, 9), y = c(5.5, 25.5), label = series, hjust = 0, family = "serif", size = 3.7) +
+  annotate("text", x = c(1, 151), y = 36, label = c("Más complejo", "Más simple"), hjust = c(0, 1),
+           family = "serif", size = 3.7, colour = gris) +
+  scale_colour_manual(values = c(celeste, azul)) + scale_linetype_manual(values = c("22", "solid")) +
+  scale_x_log10(breaks = c(1, 3, 7, 15, 31, 65, 151)) + scale_y_continuous(limits = c(0, 37)) +
+  labs(x = "k: número de vecinos", y = "% mal clasificado")
+```
+
+- Como con $\lambda$: **validación cruzada** para buscar **el fondo** de la curva.
+- A la derecha hay **menos** complejidad: más vecinos, frontera más suave.
+- El error final se reporta con el set de **evaluación**.
+
+\nota{No confundir $k$, los vecinos, con $K$, los grupos (\textit{folds}) de la validación cruzada. Datos simulados.}
+
+::: notes
+En estos datos, el menor error de validación cruzada está en k = `r mejor_k`; los valores vecinos dan un error muy parecido, así que no hay que tomarlo como un número exacto. El eje horizontal está en escala logarítmica. Aquí usamos el porcentaje de mal clasificados porque las clases están balanceadas. Con un evento raro se elige k con otra métrica, como recall o AUC.
+:::
+
+## Importante: estandarizar
+
+Llega un hogar con gasto de **800 soles** y **11 años** de estudio. ¿A cuál se parece?
+
+| **Hogar** | **Gasto** | **Estudios** | **Sin estandarizar** | **Estandarizada** |
+|:-------|:---------|:-------------|:----------------------|:-------------------|
+| A | 820 | 2 | **`r dec(sqrt(20^2 + 9^2), 1)`** | `r dec(sqrt((20/300)^2 + (9/4)^2), 1)` |
+| B | 900 | 11 | `r dec(sqrt(100^2), 1)` | **`r dec(100/300, 1)`** |
+
+- **Sin estandarizar, A está más cerca.** El gasto tiene números más grandes: 100 soles pesan mucho más que 9 años de estudio.
+- **Al estandarizar, B está más cerca.** Las dos variables cuentan por igual.
+- Como en la semana 5, media y desviación salen **solo del entrenamiento**.
+
+\nota{Datos ilustrativos. Últimas dos columnas: distancias. Desviaciones: 300 soles y 4 años.}
+
+::: notes
+Cálculo estandarizado: A, 20/300 = 0,07 y 9/4 = 2,25, distancia 2,3; B, 100/300 = 0,33. SVM también necesita variables en escalas comparables. La media no hace falta para la distancia porque se cancela al restar. Los países del ejemplo no necesitaban estandarizarse con urgencia: las dos variables tenían una escala similar. En R, knn() no estandariza; svm() sí, por defecto. Dentro de la validación cruzada, se estandariza en cada ronda.
+:::
+
+## La maldición de la dimensionalidad
+
+Tenemos **100 distritos**. Cada variable tiene dos niveles: bajo o alto.
+
+| **Variables** | **Combinaciones** | **Distritos en cada una** |
+|:-----------------------|:-----------------|:-------------------------------|
+| 1 (pobreza) | 2 | 50 |
+| 2 (pobreza y educación) | 4 | 25 |
+| 5 | 32 | 3 |
+| 10 | 1024 | 0,1 |
+
+\medskip
+
+- Con 10 variables, casi todas las combinaciones quedan **vacías**.
+- kNN siempre encuentra $k$ vecinos, pero ya **no son parecidos**.
+- **Maldición de la dimensionalidad:** al sumar variables, los casos se alejan.
+
+\nota{Ejemplo ilustrativo. Última columna: promedio de distritos por combinación.}
+
+::: notes
+Conecta con la semana 5: muchas variables y pocos casos. Allí faltaban casos para distinguir coeficientes; aquí faltan casos parecidos. Calcular juntos: 2 por 2 por 2... Preguntar con cuántas variables describirían un distrito y cuántos distritos hay en el país.
+:::
+
+## Agregar variables puede empeorar kNN
+
+```{r}
+#| include: false
+# Solo las 2 primeras variables importan; las demás son ruido. k = 15 fijo
+set.seed(2027)
+ps <- c(2, 5, 10, 20, 30, 50)
+una_dim <- function() {
+  a <- simular(200); b <- simular(1000)
+  A <- cbind(as.matrix(a[vars]), matrix(runif(200 * 48, -3, 3), 200))
+  B <- cbind(as.matrix(b[vars]), matrix(runif(1000 * 48, -3, 3), 1000))
+  sapply(ps, function(p) mean(knn(A[, 1:p], B[, 1:p], a$y, 15) != b$y))
+}
+err_dim <- rowMeans(replicate(100, una_dim()))
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.95
+ggplot(data.frame(p = ps, e = 100 * err_dim), aes(p, e)) +
+  geom_line(colour = azul, linewidth = 0.8) + geom_point(colour = azul, size = 2) +
+  geom_text(aes(label = pct(e / 100)), vjust = -0.9, family = "serif", size = 3.6) +
+  scale_x_continuous(breaks = ps) + scale_y_continuous(limits = c(0, 45)) +
+  labs(x = "Número de variables, con 200 casos", y = "% mal clasificado")
+```
+
+- Solo **2 variables importan**. Las demás no aportan nada.
+- En la distancia **todas cuentan igual**: las inútiles esconden a las útiles.
+- LASSO puede dejar variables fuera. En kNN lo decidimos **nosotros**.
+
+\nota{Datos simulados, error en datos nuevos. $k = 15$. Promedio de 100 repeticiones.}
+
+::: notes
+Pregunta para el trabajo final: ¿por qué incluyen cada variable? En kNN, incluir por si acaso empeora la predicción. Al terminar esta diapositiva, pausa de 10 minutos.
+:::
+
+## SVM: ¿cuál de estas rectas?
+
+```{r}
+#| include: false
+# Dos grupos que sí se pueden separar con una recta
+set.seed(2027)
+grupo <- function(n, cx, cy, y) data.frame(x1 = rnorm(n, cx, 0.55), x2 = rnorm(n, cy, 0.55), y = y)
+sep <- rbind(grupo(14, -1.3, 1.1, "A"), grupo(14, 1.3, -1.1, "B")); sep$y <- factor(sep$y)
+# Ajusta un SVM lineal y devuelve la recta, el margen y los vectores de soporte
+svm_recta <- function(datos, C) {
+  m <- svm(y ~ x1 + x2, data = datos, kernel = "linear", cost = C, scale = FALSE)
+  w <- as.vector(t(m$coefs) %*% m$SV)
+  list(corte = m$rho / w[2], pend = -w[1] / w[2], sep = 1 / abs(w[2]), ancho = 2 / sqrt(sum(w^2)),
+       sv = datos[m$index, ], n_sv = length(m$index), aciertos = mean(predict(m, datos) == datos$y),
+       w = w, rho = m$rho)
+}
+duro <- svm_recta(sep, 1e4)
+stopifnot(duro$aciertos == 1)
+lienzo <- function(datos, lim = 3) ggplot(datos, aes(x1, x2)) + clases +
+  coord_equal(xlim = c(-lim, lim), ylim = c(-lim, lim), expand = FALSE) +
+  labs(x = "Variable 1", y = "Variable 2") +
+  theme(axis.text = element_blank(), axis.ticks = element_blank())
+capa <- function(r) list(
+  geom_abline(intercept = r$corte, slope = r$pend, colour = azul, linewidth = 0.9),
+  geom_abline(intercept = r$corte + c(-1, 1) * r$sep, slope = r$pend, colour = azul, linetype = "dashed", linewidth = 0.4))
+# Otras dos rectas que también separan sin errores
+otras <- data.frame(corte = c(1.9, 0.33), pend = c(3, 0.1))
+lado <- function(co, pe) { s <- sep$x2 > co + pe * sep$x1; mean(s == (sep$y == "A")) }
+stopifnot(mapply(lado, otras$corte, otras$pend) == 1)
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.0
+#| fig-height: 2.4
+lienzo(sep) +
+  geom_abline(data = otras, aes(intercept = corte, slope = pend), colour = gris, linewidth = 0.8) +
+  geom_abline(intercept = duro$corte, slope = duro$pend, colour = azul, linewidth = 0.9) +
+  geom_point(aes(colour = y, shape = y), size = 2)
+```
+:::
+
+::: {.column width="53%"}
+Empecemos por un caso fácil: las clases **sí** se pueden separar.
+
+- Las tres rectas separan los datos de entrenamiento **sin ningún error**.
+- Entonces, el error de entrenamiento **no ayuda a elegir**.
+- Dos pasan muy cerca de algunos casos. Un caso nuevo, apenas distinto, quedaría **del lado equivocado**.
+
+\medskip
+
+¿Cuál escogerían? ¿Por qué?
+:::
+::::
+
+\nota{Datos simulados.}
+
+::: notes
+Dejar que voten. Casi todos escogen la recta azul, la que pasa por el medio: esa intuición es exactamente SVM. La diapositiva siguiente le pone nombre.
+:::
+
+## Margen y vectores de soporte
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.0
+#| fig-height: 2.4
+lienzo(sep) + capa(duro) +
+  geom_point(aes(colour = y, shape = y), size = 2) +
+  geom_point(data = duro$sv, shape = 1, size = 4.5, stroke = 0.8, colour = "black")
+```
+:::
+
+::: {.column width="53%"}
+SVM escoge la recta que deja **el mayor margen posible**.
+
+- **Margen:** la distancia entre la recta y los casos más cercanos de cada clase.
+- **Vectores de soporte** (con círculo): los casos en el borde del margen. **Definen dónde va la recta**.
+- Si movemos los demás, sin que entren al margen, la recta **no cambia**.
+:::
+::::
+
+¿Cómo se clasifica un caso nuevo? Se mira **de qué lado** de la recta cae.
+
+\nota{Datos simulados. En general, la recta se llama \textit{hiperplano}. James et al. (2021), sección 9.1.}
+
+::: notes
+Con tres variables la frontera es un plano; con más, un hiperplano. La idea: dejar espacio a ambos lados hace menos probable que un caso nuevo, parecido a los conocidos, cruce la frontera. Es una buena razón, no una garantía. Contraste con OLS: allí todos los casos influyen en la recta; aquí, solo unos pocos.
+:::
+
+## Un solo caso puede mover la recta
+
+```{r}
+#| include: false
+# Se agrega un caso atípico de la clase A, cerca de los B
+raro  <- data.frame(x1 = 0.62, x2 = -0.05, y = factor("A", levels = c("A", "B")))
+con   <- rbind(sep, raro)
+duro2 <- svm_recta(con, 1e5)
+stopifnot(duro2$aciertos == 1)
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="57%"}
+```{r}
+#| fig-width: 4.7
+#| fig-height: 2.6
+tit <- c("Sin el caso atípico", "Con el caso atípico")
+pts <- rbind(cbind(sep, panel = tit[1]), cbind(con, panel = tit[2])); pts$panel <- factor(pts$panel, levels = tit)
+rectas <- function(a, b, tit) data.frame(panel = factor(rep(tit, each = 3), levels = tit),
+  corte = c(a$corte + c(0, -1, 1) * a$sep, b$corte + c(0, -1, 1) * b$sep), pend = rep(c(a$pend, b$pend), each = 3),
+  tipo = rep(c("recta", "margen", "margen"), 2))
+lienzo(pts) +
+  geom_abline(data = rectas(duro, duro2, tit), aes(intercept = corte, slope = pend, linetype = tipo, linewidth = tipo), colour = azul) +
+  scale_linetype_manual(values = c(margen = "dashed", recta = "solid")) +
+  scale_linewidth_manual(values = c(margen = 0.4, recta = 0.9)) +
+  geom_point(aes(colour = y, shape = y), size = 1.7) +
+  geom_point(data = data.frame(raro, panel = factor(tit[2], levels = tit)), shape = 1, size = 5, stroke = 0.8) +
+  facet_wrap(~ panel) + theme(panel.spacing = unit(4, "mm"))
+```
+:::
+
+::: {.column width="40%"}
+- Con **cero errores**, un solo caso mueve la recta y **estrecha el margen**.
+- La recta depende demasiado de un caso: **varianza alta**, sobreajuste.
+- Además, los datos reales casi nunca se separan del todo. ¿Qué hacemos?
+:::
+::::
+
+\nota{Datos simulados. El caso atípico está con círculo. El margen pasa de `r dec(duro$ancho, 1)` a `r dec(duro2$ancho, 1)` de ancho.}
+
+::: notes
+Es el mismo problema de la semana 5: el resultado depende demasiado de la muestra que nos tocó. Si las clases están mezcladas, exigir cero errores ni siquiera tiene solución con una recta.
+:::
+
+## La solución: permitir algunos errores
+
+```{r}
+#| include: false
+suave <- svm_recta(con, 0.1)
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.0
+#| fig-height: 2.4
+lienzo(con) + capa(suave) +
+  geom_point(aes(colour = y, shape = y), size = 2) +
+  geom_point(data = raro, shape = 1, size = 5, stroke = 0.8)
+```
+:::
+
+::: {.column width="53%"}
+**Margen suave** (*soft margin*): dejamos que algunos casos queden dentro del margen o del **lado equivocado**.
+
+- El caso atípico queda mal clasificado, y **lo aceptamos**.
+- A cambio, el margen es más ancho y la recta depende menos de un solo caso.
+
+\medskip
+
+Es la idea de la semana 5: **algo más de sesgo para reducir la varianza**.
+:::
+::::
+
+Falta decidir **cuántos errores** permitir. Eso lo controla el hiperparámetro **C**.
+
+\nota{Los mismos datos simulados. James et al. (2021), sección 9.2.}
+
+::: notes
+Con margen suave, también son vectores de soporte los casos dentro del margen o del lado equivocado. Preguntar: ¿qué caso real podría ser ese punto? Un error de registro, o alguien verdaderamente distinto. Conviene revisarlo antes de llamarlo ruido.
+:::
+
+## Lo que hace C
+
+```{r}
+#| include: false
+# Clases que se mezclan un poco
+mezcla <- function() { d <- data.frame(x1 = c(rnorm(20, -1.1), rnorm(20, 1.1)), x2 = c(rnorm(20, 1.1), rnorm(20, -1.1)))
+                       d$y <- factor(rep(c("A", "B"), each = 20)); d }
+set.seed(2027)
+mez <- mezcla()
+c_bajo <- svm_recta(mez, 0.02); c_alto <- svm_recta(mez, 100)
+# Cuánto cambia la inclinación de la recta entre 300 muestras (desviación estándar, en grados)
+inclina <- function(C) sd(replicate(300, { r <- svm_recta(mezcla(), C); atan2(-r$w[2], r$w[1]) * 180 / pi }))
+giro <- c(inclina(0.02), inclina(100))
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="57%"}
+```{r}
+#| fig-width: 4.7
+#| fig-height: 2.6
+tit <- c("C pequeño (0,02)", "C grande (100)")
+pts <- rbind(cbind(mez, panel = tit[1]), cbind(mez, panel = tit[2])); pts$panel <- factor(pts$panel, levels = tit)
+lienzo(pts, 3.6) +
+  geom_abline(data = rectas(c_bajo, c_alto, tit), aes(intercept = corte, slope = pend, linetype = tipo, linewidth = tipo), colour = azul) +
+  scale_linetype_manual(values = c(margen = "dashed", recta = "solid")) +
+  scale_linewidth_manual(values = c(margen = 0.4, recta = 0.9)) +
+  geom_point(aes(colour = y, shape = y), size = 1.6) +
+  facet_wrap(~ panel) + theme(panel.spacing = unit(4, "mm"))
+```
+:::
+
+::: {.column width="40%"}
+C es la **penalidad** por cada caso que entra al margen o cruza la recta.
+
+- **C pequeño:** menor penalidad y margen **ancho**. Más sesgo, menos varianza.
+- **C grande:** mayor penalidad y margen **estrecho**. Menos sesgo, más varianza.
+:::
+::::
+
+\nota{Datos simulados: 40 casos. Vectores de soporte: `r c_bajo$n_sv` a la izquierda y `r c_alto$n_sv` a la derecha.}
+
+::: notes
+Por qué más vectores de soporte da más estabilidad: la recta se apoya en muchos casos y no en unos pocos. Al repetir con 300 muestras, la desviación estándar de la inclinación de la recta es de `r dec(giro[1], 0)` grados con C pequeño y `r dec(giro[2], 0)` con C grande. La penalidad crece con la distancia: pesa más quien queda más lejos de su lado. El mejor C se elige con validación cruzada.
+:::
+
+## Cuidado: C tiene dos lecturas
+
+El libro (James et al.) y el software usan la **misma letra** en sentidos **opuestos**:
+
+| | **Qué es** | **Si aumenta** |
+|:----------------------|:-----------------------------------|:----------------------------------|
+| C en **el libro** | Límite de errores permitidos | Margen ancho: más simple |
+| C en **el software** | Penalidad a los errores | Margen estrecho: más flexible |
+| $\lambda$ (semana 5) | Penalidad a los coeficientes | Modelo más simple |
+
+\medskip
+
+- En el curso usamos la del **software**: C grande, **más varianza**.
+- Al leer un artículo, revisen qué C usa antes de interpretar el valor.
+
+\nota{James et al. (2021), sección 9.2.2. En R, paquete \texttt{e1071}, C es el argumento \texttt{cost}.}
+
+::: notes
+En Python, scikit-learn usa C en el mismo sentido que e1071. Regla para no confundirse: preguntar qué se penaliza. Lambda penaliza la complejidad; la C del software penaliza los errores. Por eso van en sentido contrario. El propio libro usa las dos: la del límite en la teoría (sección 9.2.2) y cost en el laboratorio de R (sección 9.6).
+:::
+
+## ¿Y si ninguna recta sirve?
+
+Ante una reforma, los **moderados** votan a favor y **ambos extremos**, en contra.
+
+```{r}
+#| include: false
+set.seed(2027)
+pos <- c(runif(16, -1.15, 1.15), runif(9, -3, -1.6), runif(9, 1.6, 3))
+cong <- data.frame(x1 = pos, y = factor(rep(c("A", "B"), c(16, 18))))
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.25
+ggplot(cong, aes(x1, 0)) +
+  geom_hline(yintercept = 0, colour = gris, linewidth = 0.4) +
+  geom_point(aes(colour = y, shape = y), size = 3) +
+  annotate("text", x = c(-2.3, 0, 2.3), y = 0.65, label = c("En contra", "A favor", "En contra"),
+           family = "serif", size = 3.8, colour = c(naranja, celeste, naranja)) +
+  clases + scale_x_continuous(breaks = -3:3) + coord_cartesian(ylim = c(-0.5, 1)) +
+  labs(x = "Posición ideológica: de izquierda a derecha", y = NULL) +
+  theme(axis.line.y = element_blank(), axis.text.y = element_blank(), axis.ticks.y = element_blank())
+```
+
+- Con una sola variable, separar con una recta es poner **un corte**.
+- **Ningún corte** separa los votos: hay congresistas en contra a ambos lados.
+- Cambiar C no lo resuelve: la frontera **no es lineal**.
+
+¿Qué tienen en común los dos extremos?
+
+\nota{Datos simulados.}
+
+::: notes
+Respuesta: están lejos del centro. Esa es la variable que falta. Dejar que la descubran antes de avanzar. En la práctica ocurre cuando extremos opuestos rechazan una propuesta por razones contrarias.
+:::
+
+## Kernel: mirar los datos de otra forma
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+```{r}
+#| fig-width: 3.7
+#| fig-height: 2.3
+cong$x2 <- cong$x1^2
+corte <- (max(cong$x2[cong$y == "A"]) + min(cong$x2[cong$y == "B"])) / 2
+ggplot(cong, aes(x1, x2)) +
+  geom_hline(yintercept = corte, colour = azul, linewidth = 0.9) +
+  geom_point(aes(colour = y, shape = y), size = 2.4) +
+  annotate("text", x = 0, y = c(corte + 0.7, 0.75 + corte + 2), label = c("frontera", "En contra"), family = "serif",
+           size = 3.7, colour = c(azul, naranja)) +
+  clases + scale_x_continuous(breaks = -3:3) +
+  labs(x = "Posición ideológica", y = "Posición al cuadrado")
+```
+:::
+
+::: {.column width="49%"}
+Agregamos una variable: la posición **al cuadrado**. Mide qué tan lejos del centro está cada uno.
+
+- Son los **mismos** congresistas.
+- Ahora **una recta sí los separa**.
+- En la escala original, esa recta equivale a **dos cortes**: uno por cada extremo.
+:::
+::::
+
+\medskip
+
+**Kernel:** permite separar como si agregáramos muchas variables así, **sin tener que crearlas**. El resultado es una frontera **curva**.
+
+\nota{Datos simulados. James et al. (2021), sección 9.3.}
+
+::: notes
+Es el mismo recurso de las semanas 3 y 4, cuando agregamos potencias de X. El kernel calcula directamente la similitud entre pares de casos en ese espacio ampliado, sin construir las variables: por eso se le llama kernel trick. Tipos: lineal (la recta de siempre), polinómico y radial, el más usado para fronteras curvas. El tipo de kernel también se elige; el lineal suele bastar cuando hay muchas variables.
+:::
+
+## Gamma: qué tan local es la frontera
+
+```{r}
+#| include: false
+gs <- c(50, 0.5, 0.01)
+radial <- lapply(gs, function(g) svm(entrena[vars], entrena$y, kernel = "radial", gamma = g, cost = 1))
+error_g <- sapply(radial, function(m) c(error(predict(m, entrena[vars]), entrena), error(predict(m, nuevos[vars]), nuevos)))
+```
+
+```{r}
+#| fig-width: 7.6
+#| fig-height: 2.12
+zonas(lapply(radial, function(m) predict(m, malla[vars])),
+      con_error(c("Gamma grande: 50", "Gamma medio: 0,5", "Gamma pequeño: 0,01"), error_g)) +
+  labs(x = NULL, y = NULL)
+```
+
+- Con el kernel **radial**, gamma dice hasta dónde influye cada caso.
+- **Gamma grande** se parece a un **$k$ pequeño**: solo influyen los casos cercanos.
+- C y gamma se eligen **juntos**, con validación cruzada.
+
+\nota{Datos simulados: los mismos de kNN. Se muestra el \% de casos mal clasificados. C = 1.}
+
+::: notes
+Volver a la diapositiva de k y comparar los paneles: los datos son los mismos. No hace falta la fórmula. Se eligen juntos porque el mejor C depende de gamma: se prueban combinaciones, por ejemplo 5 valores de cada uno, 25 en total. Hay otros hiperparámetros, como el grado del kernel polinómico; no los vemos.
+:::
+
+## ¿Cuál usar?
+
+| **Criterio** | **kNN** | **SVM** |
+|:-------------------|:--------------------------------|:--------------------------------|
+| Cómo clasifica | Por los $k$ casos más parecidos | Por el lado de la frontera |
+| Qué elegimos | $k$ | C, el kernel y gamma |
+| Frontera curva | Sí | Sí, con kernel |
+| Muchas variables | Los vecinos quedan lejos | Suele resistir mejor |
+| Muchos casos | Lento al predecir | Lento al entrenar con kernel |
+| Qué entrega | Proporción de vecinos | Un puntaje: lado y distancia |
+| Cómo se explica | Con los casos parecidos | Con dificultad, si hay kernel |
+
+- Con ambos podemos mover el **umbral**. Con eventos raros, *accuracy* no basta.
+- Ninguno gana siempre: los **comparamos**, también con la logística.
+
+\nota{El puntaje de SVM ordena los casos, pero no es una probabilidad.}
+
+::: notes
+Sobre la explicación: en una política pública hay que poder justificar una decisión. Decirle a una familia que se parece a otros hogares es más comprensible que un puntaje. Variables binarias: funcionan si la distancia tiene sentido; con votos a favor o en contra, cuenta en cuántas votaciones difieren dos congresistas. SVM está pensado para dos clases; con más, el software compara las clases por pares. El puntaje se puede convertir en probabilidad con un paso adicional.
+:::
+
+## Senado de EE. UU.: ¿las palabras revelan la ideología?
+
+| **Elemento** | **Diermeier et al. (2012)** |
+|:----------------|:--------------------------------------------------------------|
+| Qué se predice | Si un senador es de los 25 más liberales o más conservadores |
+| De dónde sale $Y$ | De cómo votan los senadores, no de lo que dicen |
+| Variables | Cuánto usa cada palabra en sus discursos: 19 459 palabras |
+| Modelo | SVM con kernel lineal |
+| Entrenamiento | 350 casos: 50 senadores en cada uno de 7 Congresos |
+| Evaluación | 50 casos del Congreso siguiente (108) |
+
+- Hay **muchas más variables que casos**, como en la semana 5.
+- Acierta en 46 de 50: una *accuracy* de **92%**.
+
+\nota{Diermeier et al. (2012), pp. 35--36, 40--42 y 52.}
+
+::: notes
+Es el caso real de la semana. Unidad de análisis: un senador en un Congreso, con todos sus discursos juntos; el mismo senador puede aparecer varias veces. Liberal en el sentido estadounidense: a la izquierda. La posición sale de DW-NOMINATE, un puntaje calculado con las votaciones. El entrenamiento va del Congreso 101 al 107 y la evaluación es con el 108; en total, de 1989 a 2004. Las clases están balanceadas, 25 y 25, así que el punto de referencia es 50%. Usaron el software SVMlight con sus valores por defecto (p. 38, nota 28): no reportan haber elegido C. Las palabras se ponderan para dar menos peso a las que usan todos.
+:::
+
+## ¿Qué aprendió el modelo?
+
+| **Senadores evaluados** | **Aciertos** | ***Accuracy*** |
+|:-------------------------------------------|:-------------|:-------------|
+| Extremos que ya estaban en el entrenamiento | 42 de 45 | 93% |
+| Extremos que no estaban | 4 de 5 | 80% |
+| Moderados | -- | 48% |
+
+- Los autores **quitaron los nombres** de senadores y estados del texto.
+- Aun así, 45 de 50 **se repiten**. ¿Reconoce una ideología o a cada senador? Con solo 5 casos nuevos, **no podemos saberlo bien**.
+- Con los moderados acierta como **el azar**: aprendió a distinguir extremos.
+
+**Para conversar:** ¿cómo partirían ustedes los datos?
+
+\nota{Diermeier et al. (2012), pp. 40--42 y 44--47. Modelo con todas las palabras.}
+
+::: notes
+Los nombres se quitaron para que el modelo no reconociera a cada uno por ellos (p. 40). Conecta con la semana 3: las observaciones no son independientes. Respuesta posible: dejar fuera senadores completos, con todos sus Congresos. Los propios autores piden cautela por la muestra pequeña (p. 42). Hallazgo sustantivo: las palabras que más distinguen a los conservadores son de cultura y valores, como marriage o abortion, más que de economía (pp. 42 a 44). Que una palabra ayude a clasificar no dice por qué la usan. ¿Qué haría alguien distinto con esta predicción? Nada directamente: la ideología ya se conocía. Aquí clasificar sirve para medir y describir. Detalle del texto: la nota 22 dice que 44 de los 50 ya habían sido extremos, y la p. 41 dice 45; usamos la cifra de la p. 41, que es con la que calculan los aciertos.
+:::
+
+## Para cerrar
+
+- **kNN** clasifica según los casos más parecidos. Un **$k$ pequeño** sobreajusta; uno muy grande subajusta.
+- Con **muchas variables**, los vecinos dejan de ser parecidos.
+- **SVM** busca el mayor margen y se apoya en pocos casos. Un **C grande** aumenta la varianza.
+- El **kernel** permite fronteras curvas. **Gamma** dice qué tan locales son.
+- $k$, C y gamma se eligen como $\lambda$: con **validación cruzada**.
+- Antes de creer en una *accuracy*, revisen **con quiénes** se calculó.
+
+\definicion{Para la próxima semana}{Asesoría 1. Traigan definidos el problema, la decisión que quieren informar, la unidad de análisis y la variable a predecir.}
+
+\nota{En la semana 13 volveremos al Congreso: con los votos en lugar de las palabras (tentativo).}
