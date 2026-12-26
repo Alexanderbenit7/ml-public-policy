@@ -1,0 +1,663 @@
+---
+title: "Algoritmos de ensamble"
+subtitle: "Semana 11, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- El problema: un solo árbol cambia demasiado
+- La idea: combinar muchos árboles
+- *Bagging*: una muestra distinta para cada árbol
+- *Random forest*: árboles menos parecidos entre sí
+- *Boosting*: cada árbol corrige lo que falta
+- Qué variables usa el modelo
+- Un caso real: representación de las mujeres y gasto público
+- Cierre
+
+\nota{Lecturas: James et al. (2021), cap. 8; Funk et al. (2022).}
+
+::: notes
+Tiempos sugeridos (150 min): el problema y la idea, 20 min; bagging, 35 min; random forest, 20 min; pausa, 10 min; boosting, 30 min; interpretar el modelo, 15 min; Funk et al., 15 min; cierre, 5 min.
+:::
+
+```{r}
+#| include: false
+# Preparación común. Todos los datos de los gráficos son simulados o ilustrativos.
+library(ggplot2)
+library(rpart)                             # árboles (viene con R)
+library(randomForest)                      # bagging y random forest
+options(OutDec = ",")                      # coma decimal
+azul <- "#17375E"; celeste <- "#4A8FD6"; claro <- "#DCE8F5"
+gris <- "#7A8696"; naranja <- "#D9731A"
+theme_set(theme_classic(base_size = 11, base_family = "serif") +
+            theme(strip.background = element_blank(),
+                  strip.text = element_text(colour = azul, size = 11),
+                  legend.position = "none"))
+dec <- function(x, d = 1) format(round(x, d), nsmall = d, trim = TRUE)
+pct <- function(x) paste0(round(100 * x), "%")
+mse <- function(real, pred) mean((real - pred)^2)
+
+# Obras públicas simuladas, con seis variables. El monto es la que más ayuda a predecir
+simular_obras <- function(n) {
+  tamano <- rnorm(n)
+  d <- data.frame(monto = pmax(0.5, 10 + 4 * tamano + rnorm(n)), plazo = pmax(1, 14 + 5 * tamano + rnorm(n, sd = 3)),
+                  distancia = runif(n, 0, 12), postores = rpois(n, 3) + 1, experiencia = runif(n, 0, 20),
+                  poblacion = runif(n, 0, 100))      # la población no aporta nada
+  d$retraso <- pmax(0, 11 + 4 * tamano + 0.45 * (d$distancia - 6) - 0.35 * (d$experiencia - 10) -
+                      0.6 * (d$postores - 4) + rnorm(n, sd = 3))
+  d
+}
+f <- retraso ~ .
+# Los tres modelos que comparamos. Con 6 variables, bagging es un random forest que las mira todas (mtry = 6)
+podado <- function(d) {
+  m <- rpart(f, d, cp = 0, minbucket = 5, xval = 10)
+  prune(m, cp = m$cptable[which.min(m$cptable[, "xerror"]), "CP"])
+}
+bagging <- function(d, B = 300) randomForest(f, d, mtry = 6, ntree = B)
+bosque  <- function(d, B = 300, ...) randomForest(f, d, mtry = 2, ntree = B, ...)
+
+# 40 muestras distintas de 200 obras: los tres modelos predicen siempre las mismas 1000 obras nuevas
+set.seed(2027)
+nuevas <- simular_obras(1000)
+corridas <- replicate(40, { d <- simular_obras(200)
+  cbind(predict(podado(d), nuevas), predict(bagging(d), nuevas), predict(bosque(d), nuevas)) })
+metodos <- c("Un árbol podado", "Bagging", "Random forest")
+errores <- apply(corridas, 2, function(p) mse(nuevas$retraso, p))
+# Cuánto cambia la predicción de una misma obra entre dos muestras, en promedio
+cambio <- apply(corridas, 2, function(p) mean(abs(p[, seq(1, 39, 2)] - p[, seq(2, 40, 2)])))
+stopifnot(errores[1] > max(errores[2:3]) + 2, cambio[1] > cambio[2], cambio[2] > cambio[3])
+```
+
+## Objetivos de la sesión
+
+- Entender por qué **combinar** muchos árboles predice mejor que usar uno solo.
+- Distinguir tres formas de hacerlo: ***bagging***, ***random forest*** y ***boosting***.
+- Saber qué hiperparámetros se eligen en cada una.
+- Leer con cuidado qué variables usa un modelo que ya no se puede dibujar.
+
+\definicion{La pregunta de hoy}{Si un solo árbol cambia tanto con los datos, ¿qué pasa si combinamos muchos?}
+
+## El problema: un solo árbol cambia demasiado
+
+```{r}
+#| include: false
+# Una obra cualquiera de las nuevas, la de tamaño más cercano al promedio
+una <- which.min(abs(nuevas$monto - 10) + abs(nuevas$distancia - 6) + abs(nuevas$experiencia - 10))
+franja <- function(cuales) {
+  d <- data.frame(p = as.vector(corridas[una, cuales, ]), m = factor(rep(metodos[cuales], 40), levels = rev(metodos[cuales])))
+  ggplot(d, aes(p, m)) +
+    geom_point(colour = azul, alpha = 0.45, size = 2.2, position = position_jitter(height = 0.13, width = 0, seed = 1)) +
+    scale_x_continuous(limits = range(corridas[una, , ]) + c(-0.3, 0.3)) + labs(x = "Retraso predicho (meses)", y = NULL)
+}
+r_arbol <- range(corridas[una, 1, ])
+```
+
+Pedimos el retraso de **una misma obra** a 40 árboles. Cada uno se entrenó con otra muestra de 200 obras:
+
+```{r}
+#| fig-width: 7.6
+#| fig-height: 1.15
+franja(1) + theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+```
+
+- Las respuestas van de **`r dec(r_arbol[1])` a `r dec(r_arbol[2])` meses**. La obra es la misma.
+- La poda ayuda, pero seguimos dependiendo de **un solo árbol**.
+
+¿Y si en vez de elegir uno, **los promediamos**?
+
+\nota{Datos simulados. Cada punto es la predicción de un árbol podado.}
+
+::: notes
+Preguntar cuál de los 40 puntos elegirían si solo pudieran ver uno: es la situación real, porque tenemos una sola muestra. La altura de los puntos no significa nada; los separa para que se vean. Es varianza alta, la misma idea de las semanas 3, 5 y 10.
+:::
+
+## Por qué promediar ayuda
+
+Una obra tuvo **10 meses** de retraso. Cinco árboles la predicen:
+
+| **Árbol** | **1** | **2** | **3** | **4** | **5** | **Promedio** |
+|:---------------------|:------|:------|:------|:------|:------|:-----------|
+| Árboles distintos | 6 | 13 | 9 | 14 | 9 | **10,2** |
+| Árboles parecidos | 13 | 14 | 13 | 12 | 13 | **13** |
+
+\vspace{-3mm}
+
+- **Distintos:** unos fallan por arriba y otros por abajo. Los errores **se compensan**.
+- **Parecidos:** todos fallan hacia el mismo lado. Promediar **no lo arregla**.
+- Necesitamos **muchos** árboles, y que sean **distintos entre sí**.
+
+\definicion{Ensamble}{Un modelo que combina las predicciones de muchos modelos.}
+
+\nota{Datos ilustrativos.}
+
+::: notes
+Pedir que calculen los dos promedios. Esta diapositiva sostiene toda la clase: bagging consigue muchos árboles y random forest consigue que sean más distintos. Promediar reduce la varianza, no el sesgo: si todos comparten el mismo error, se queda. Para quien pregunte por la fórmula: si los modelos fueran independientes, la varianza del promedio sería la de uno dividida entre el número de modelos; como se parecen, baja menos.
+:::
+
+## ¿De dónde sacamos muchas muestras?
+
+El ***bootstrap*** crea muestras nuevas: sortea las mismas obras **con reemplazo**.
+
+```{r}
+#| include: false
+muestras <- list(c("A", "A", "C", "D", "E"), c("B", "B", "C", "E", "E"), c("A", "C", "C", "D", "D"))
+filas <- c("Datos originales", paste("Muestra", 1:3))
+boot <- data.frame(fila = rep(filas, each = 5), x = rep(1:5, 4), obra = c(LETTERS[1:5], unlist(muestras)))
+fuera <- do.call(rbind, lapply(1:3, function(i) { o <- setdiff(LETTERS[1:5], muestras[[i]])
+                                                 data.frame(fila = filas[i + 1], x = 6.6 + seq_along(o), obra = o) }))
+boot$repetida <- duplicated(boot[c("fila", "obra")]) | duplicated(boot[c("fila", "obra")], fromLast = TRUE)
+nivel <- function(v) factor(v, levels = rev(filas))
+```
+
+```{r}
+#| fig-width: 7.4
+#| fig-height: 1.52
+ggplot(boot, aes(x, nivel(fila))) +
+  geom_tile(aes(fill = repetida), width = 0.92, height = 0.78, colour = azul, linewidth = 0.3) +
+  geom_tile(data = fuera, width = 0.92, height = 0.78, fill = "white", colour = gris, linetype = "dashed", linewidth = 0.3) +
+  geom_text(aes(label = obra), family = "serif", size = 4) +
+  geom_text(data = fuera, aes(label = obra), family = "serif", size = 4, colour = gris) +
+  annotate("text", x = c(3, 8.1), y = 4.75, label = c("Obras sorteadas", "Quedan fuera"), family = "serif", size = 3.8, colour = azul) +
+  scale_fill_manual(values = c("TRUE" = "#A9CBEC", "FALSE" = claro)) + scale_x_continuous(limits = c(0.4, 9.2)) +
+  coord_cartesian(ylim = c(0.6, 4.9), expand = FALSE) + labs(x = NULL, y = NULL) +
+  theme(axis.line = element_blank(), axis.ticks = element_blank(), axis.text.x = element_blank(), axis.text.y = element_text(size = 11, colour = "black"))
+```
+
+- **Con reemplazo:** una obra puede salir varias veces, y otra, ninguna.
+- Cada muestra se parece a la original, pero **no es idéntica**.
+- Con muchos casos, cada muestra deja fuera cerca de **1/3** de las obras.
+
+\nota{Esquema con cinco obras. Celeste más oscuro: obra repetida.}
+
+::: notes
+Hacerlo en vivo con cinco papeles: sacar uno, anotar, devolverlo. La parte que queda fuera se llama out-of-bag y la usamos para evaluar, dentro de dos diapositivas. La proporción exacta que entra se acerca a 63% cuando hay muchos casos.
+:::
+
+## *Bagging*: un árbol por muestra
+
+1. Tomamos muchas muestras *bootstrap*, por ejemplo 300.
+2. Entrenamos un árbol **grande, sin podar**, en cada una.
+3. Para un caso nuevo, cada árbol da su predicción y **las combinamos**.
+
+| **$Y$** | **Árbol 1** | **Árbol 2** | **Árbol 3** | **Combinamos** | **Resultado** |
+|:-------------|:-----------|:-----------|:-----------|:----------------|:------------|
+| Aprobación | 42% | 38% | 44% | Promedio | **41,3%** |
+| Reelección | Sí | No | No | Votación | **No** |
+
+- **¿Por qué sin podar?** Cada árbol grande tiene poco sesgo y mucha varianza.
+- El **promedio** se encarga de reducir la varianza.
+
+\nota{Datos ilustrativos, con solo tres árboles. James et al. (2021), cap. 8.}
+
+::: notes
+Bagging viene de bootstrap aggregating: remuestrear y agregar. En la semana 10 podar era la respuesta al sobreajuste. Aquí cada árbol sobreajusta a su manera y el promedio lo compensa. En clasificación también se puede usar la proporción de votos como probabilidad y mover el umbral, como en la semana 4: aquí, 1 de 3 votos por la reelección.
+:::
+
+## ¿Cuántos árboles hacen falta?
+
+```{r}
+#| include: false
+set.seed(2027)
+cuantos <- c(1, 2, 3, 5, 10, 20, 50, 100, 200, 500)
+por_B <- rowMeans(replicate(15, {
+  p <- predict(bagging(simular_obras(200), 500), nuevas, predict.all = TRUE)$individual
+  sapply(cuantos, function(b) mse(nuevas$retraso, rowMeans(p[, 1:b, drop = FALSE])))
+}))
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.95
+ggplot(data.frame(b = cuantos, e = por_B), aes(b, e)) +
+  geom_line(colour = azul, linewidth = 0.8) + geom_point(colour = azul, size = 2) +
+  geom_text(aes(label = dec(e)), vjust = -0.9, family = "serif", size = 3.5) +
+  scale_x_log10(breaks = cuantos) + scale_y_continuous(limits = c(0, max(por_B) * 1.15)) +
+  labs(x = "Número de árboles", y = "MSE")
+```
+
+- Los primeros árboles ayudan **mucho**. Después, la mejora es cada vez menor.
+- Agregar árboles **no sobreajusta**: el error se estabiliza.
+- No hay que buscar un número exacto. Basta con que sean **suficientes**.
+
+\nota{Datos simulados. Error en 1000 obras nuevas. Promedio de 15 muestras de 200 obras.}
+
+::: notes
+Contrastar con las curvas anteriores: esta no tiene forma de U. El número de árboles no es la complejidad del modelo; solo dice cuántas opiniones promediamos. Usar más solo demora más. Avisar que en boosting será distinto. El eje horizontal está en escala logarítmica.
+:::
+
+## El error OOB: evaluar con lo que quedó fuera
+
+```{r}
+#| include: false
+set.seed(2027)
+oob <- rowMeans(replicate(15, { m <- bagging(simular_obras(200)); c(m$mse[300], mse(nuevas$retraso, predict(m, nuevas))) }))
+```
+
+Para cada árbol, las obras que quedaron fuera (***out-of-bag***) son **datos nuevos**.
+
+| **Obra B** (retraso real: 12) | **¿La usó?** | **Predicción** |
+|:-------------------------------|:------------|:------------|
+| Árbol 1 | No | 10 |
+| Árbol 2 | Sí | *No cuenta* |
+| Árbol 3 | No | 13 |
+
+- La predicen **solo los árboles que no la vieron**: $(10 + 13)/2 = 11{,}5$.
+- Lo repetimos con todas las obras. Ese MSE es el **error OOB**.
+- Es una **validación** ya incluida: da `r dec(oob[1])`, frente a `r dec(oob[2])` en obras nuevas.
+
+\nota{Tabla ilustrativa, con las muestras del esquema. MSE: datos simulados.}
+
+::: notes
+Volver al esquema del bootstrap: la obra B no salió en las muestras 1 y 3. Sirve para comparar modelos o elegir hiperparámetros sin validación cruzada. Si lo usamos para elegir, el error final se reporta con el set de evaluación, como siempre. Solo si preguntan: supone que los casos no se repiten entre sí, igual que cualquier partición al azar de la semana 3.
+:::
+
+## El límite del *bagging*: árboles muy parecidos
+
+```{r}
+#| include: false
+set.seed(2027)
+obras <- simular_obras(200)
+m_bag <- bagging(obras); m_rf <- bosque(obras, importance = TRUE)
+nombres <- c(monto = "Monto", plazo = "Plazo", distancia = "Distancia", postores = "Postores",
+             experiencia = "Experiencia", poblacion = "Población")
+raiz <- function(m) table(factor(sapply(1:300, function(k) getTree(m, k)[1, "split var"]), levels = 1:6)) / 300
+raices <- rbind(raiz(m_bag), raiz(m_rf))
+parecido <- function(m) mean(cor(predict(m, nuevas, predict.all = TRUE)$individual[, 1:100])[upper.tri(diag(100))])
+barras <- function(v) ggplot(data.frame(v = as.numeric(v), n = factor(nombres, levels = rev(nombres))), aes(v, n)) +
+  geom_col(fill = celeste, width = 0.65) + geom_text(aes(label = pct(v)), hjust = -0.2, family = "serif", size = 3.6) +
+  scale_x_continuous(limits = c(0, 1.12), breaks = NULL) + labs(x = "% de árboles que empiezan con esa variable", y = NULL) +
+  theme(axis.line.x = element_blank(), axis.ticks.y = element_blank(), axis.title.x = element_text(size = 10))
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+```{r}
+#| fig-width: 3.8
+#| fig-height: 2.4
+barras(raices[1, ])
+```
+:::
+
+::: {.column width="49%"}
+Si una variable predice **mucho mejor** que las demás, casi todos los árboles empiezan con ella.
+
+- Aquí, **`r pct(raices[1, 1])`** empieza con el monto.
+- Los árboles se parecen, y sus errores también.
+- Promediar árboles parecidos **ayuda menos**.
+:::
+::::
+
+\medskip
+
+¿Cómo conseguimos árboles **más distintos**?
+
+\nota{Datos simulados: 200 obras y 300 árboles de \textit{bagging}.}
+
+::: notes
+Volver a la tabla de los cinco árboles: la segunda fila es este problema. Las muestras bootstrap cambian un poco los datos, pero no lo suficiente para que otra variable llegue a la primera división. Variables simuladas: monto, plazo, distancia a la capital de la región, número de postores, años de experiencia de la empresa y población del distrito.
+:::
+
+## *Random forest*: sortear también las variables
+
+:::: {.columns .onlytextwidth}
+::: {.column width="48%"}
+```{r}
+#| fig-width: 3.8
+#| fig-height: 2.4
+barras(raices[2, ])
+```
+:::
+
+::: {.column width="49%"}
+Es *bagging* con **un cambio**: en **cada división**, el árbol solo puede elegir entre unas pocas variables **sorteadas**.
+
+- Aquí, 2 de las 6 en cada división.
+- Muchas veces el monto **no está disponible** y otra variable tiene su oportunidad.
+- Solo **`r pct(raices[2, 1])`** empieza ahora con el monto.
+:::
+::::
+
+Cada árbol puede ser algo peor, pero **juntos son más estables**.
+
+\nota{Los mismos datos simulados. El número de variables sorteadas suele llamarse $m$; en R, \texttt{mtry}.}
+
+::: notes
+Insistir: se sortean de nuevo en cada división, no una vez por árbol. Si se permite elegir entre todas, random forest es exactamente bagging. Valores habituales: la raíz cuadrada del número de variables en clasificación y un tercio en regresión; son los que usa randomForest por defecto. También se puede elegir con el error OOB. El parecido entre las predicciones de dos árboles, medido con la correlación, baja de `r dec(parecido(m_bag), 2)` a `r dec(parecido(m_rf), 2)`.
+:::
+
+## ¿Cuánto mejora?
+
+```{r}
+#| fig-width: 7.6
+#| fig-height: 1.15
+franja(1:3)
+```
+
+| **En obras nuevas** | **Árbol podado** | ***Bagging*** | ***Random forest*** |
+|:------------------------|:----------------|:-----------|:------------------|
+| Cambio promedio | `r dec(cambio[1])` meses | `r dec(cambio[2])` meses | **`r dec(cambio[3])` meses** |
+| MSE | `r dec(errores[1])` | `r dec(errores[2])` | `r dec(errores[3])` |
+
+\vspace{-3mm}
+
+- **Combinar** da predicciones más estables y con menos error.
+- *Random forest* agrega **estabilidad**. En el error, aquí casi empata con *bagging*.
+
+\nota{Datos simulados. Arriba, la misma obra del inicio. Cambio: entre dos muestras.}
+
+::: notes
+Pedir que comparen el ancho de las tres franjas antes de leer la tabla. El error no baja hasta cero: con estas variables, el ruido simulado deja un error irreducible de alrededor de 9. La diferencia de MSE entre bagging y random forest es mínima aquí, y con otros datos puede ganar cualquiera; por eso se comparan. Al terminar esta diapositiva, pausa de 10 minutos.
+:::
+
+## *Boosting*: aprender de los errores
+
+Hasta ahora los árboles se entrenaban **por separado**. Aquí van **en secuencia**.
+
+1. Empezamos prediciendo **cero** para todos. El error es todo $Y$.
+2. Entrenamos un árbol **pequeño** para predecir **ese error**, no $Y$.
+3. Sumamos **solo una parte** de lo que dice. Es la **tasa de aprendizaje**.
+4. Calculamos el **error que queda** y repetimos con otro árbol pequeño.
+
+La predicción final es **la suma** de todas las correcciones.
+
+\definicion{Boosting}{Muchos modelos simples, sumados uno tras otro, forman un buen modelo.}
+
+\nota{James et al. (2021), cap. 8. Hay otras versiones de \textit{boosting}; esta corrige los residuos.}
+
+::: notes
+No usa bootstrap: todos los árboles ven los mismos casos, pero el objetivo cambia en cada ronda. El error que queda es el de la suma acumulada hasta ese momento, no solo el del último árbol. Los árboles son pequeños, a veces de una sola división: cada uno tiene mucho sesgo y la suma lo va reduciendo. El libro llama lambda a la tasa de aprendizaje; aquí evitamos la letra para no confundirla con la penalidad de la semana 5.
+:::
+
+## Una ronda con números
+
+```{r}
+#| include: false
+cuatro <- data.frame(x = 1:4, y = c(4, 8, 16, 20)); tasa <- 0.5
+ronda <- function(e) predict(rpart(e ~ x, data.frame(x = 1:4, e), maxdepth = 1, minsplit = 2, minbucket = 1, cp = 0, xval = 0))
+a1 <- ronda(cuatro$y); p1 <- tasa * a1; e1 <- cuatro$y - p1
+a2 <- ronda(e1); p2 <- p1 + tasa * a2; e2 <- cuatro$y - p2
+stopifnot(a1 == c(6, 6, 18, 18), e1 == c(1, 5, 7, 11), a2 == c(3, 3, 9, 9))
+```
+
+Cuatro obras, árboles de **una sola división** y tasa de aprendizaje de **0,5**:
+
+| **Obra** | **Retraso** | **Error** | **Árbol 1** | **Predicción** | **Error nuevo** |
+|:-------|:----------|:---------|:-----------|:------------------|:---------------|
+| A | 4 | 4 | 6 | $0{,}5 \times 6 = 3$ | 1 |
+| B | 8 | 8 | 6 | $0{,}5 \times 6 = 3$ | 5 |
+| C | 16 | 16 | 18 | $0{,}5 \times 18 = 9$ | 7 |
+| D | 20 | 20 | 18 | $0{,}5 \times 18 = 9$ | 11 |
+
+- El árbol 1 separa A y B de C y D, y predice **el promedio** de cada grupo.
+- El árbol 2 ya no mira el retraso: se entrena con **la última columna**.
+- El MSE baja en cada ronda: de `r round(mean(cuatro$y^2))` a `r round(mean(e1^2))`, y luego a `r round(mean(e2^2))`.
+
+\nota{Datos ilustrativos. Lo usual es una tasa menor, como 0,1 o 0,01.}
+
+::: notes
+Calcular la segunda ronda juntos: el árbol 2 predice 3 para A y B (promedio de 1 y 5) y 9 para C y D (promedio de 7 y 11). Se suma la mitad: 1,5 y 4,5. Las predicciones pasan a 4,5 y 13,5. ¿Por qué no sumar todo? Avanzar de a poco deja que los árboles siguientes corrijan, y evita que los primeros decidan demasiado. Con una tasa de 0,01, si el árbol dice 10, solo se suma 0,1.
+:::
+
+## Así va aprendiendo
+
+```{r}
+#| include: false
+# La misma señal de las semanas 3 y 4, con 60 casos. Boosting escrito a mano con rpart
+set.seed(2027)
+senal <- function(x) sin(1.2 * x)
+curva <- function(n) { x <- runif(n, 0, 5); data.frame(x, y = senal(x) + rnorm(n, sd = 0.45)) }
+c_ent <- curva(60); c_nue <- curva(2000)
+malla <- data.frame(x = seq(0, 5, length.out = 400))
+boosting <- function(d, otros, B, tasa, prof = 1) {            # devuelve la predicción acumulada tras cada árbol
+  X <- d[setdiff(names(d), "y")]; resto <- d$y
+  suma <- lapply(otros, function(o) matrix(0, nrow(o), B)); acum <- lapply(otros, function(o) rep(0, nrow(o)))
+  for (b in 1:B) {
+    m <- rpart(resto ~ ., cbind(X, resto = resto), maxdepth = prof, cp = 0, minbucket = 2, xval = 0, maxcompete = 0, maxsurrogate = 0)
+    resto <- resto - tasa * predict(m)
+    for (k in seq_along(otros)) { acum[[k]] <- acum[[k]] + tasa * predict(m, otros[[k]]); suma[[k]][, b] <- acum[[k]] }
+  }
+  suma
+}
+b_c <- boosting(c_ent, list(malla, c_ent, c_nue), 1000, 0.2)
+pasos <- c(2, 30, 1000)
+e_paso <- sapply(pasos, function(b) c(mse(c_ent$y, b_c[[2]][, b]), mse(c_nue$y, b_c[[3]][, b])))
+stopifnot(e_paso[2, 2] < e_paso[2, 1], e_paso[2, 2] < e_paso[2, 3])
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 2.0
+tit <- paste0(pasos, " árboles\nMSE entrenamiento: ", dec(e_paso[1, ], 2), "\nMSE datos nuevos: ", dec(e_paso[2, ], 2))
+d <- do.call(rbind, lapply(1:3, function(i) data.frame(malla, y = b_c[[1]][, pasos[i]], panel = factor(tit[i], levels = tit))))
+ggplot(d, aes(x, y)) +
+  geom_line(aes(y = senal(x)), colour = gris, linetype = "dashed", linewidth = 0.6) +
+  geom_point(data = c_ent, colour = celeste, size = 1.1) + geom_line(colour = azul, linewidth = 0.8) +
+  facet_wrap(~ panel) + coord_cartesian(ylim = c(-2.1, 2.1)) + labs(x = "X", y = "Y")
+```
+
+- **Pocos árboles:** apenas empezó a corregir. **Subajuste**.
+- **Suficientes:** la suma de árboles muy simples ya sigue la señal.
+- **Demasiados:** sigue corrigiendo hasta aprender el ruido. **Sobreajuste**.
+
+\nota{Datos simulados: 60 casos. Árboles de una división, tasa de 0,2. Punteada: la señal.}
+
+::: notes
+Es la misma señal de las semanas 3 y 4. Señalar que la línea azul es siempre una suma de escalones. Preguntar por qué bagging no tiene este problema: allí cada árbol nuevo es una opinión más; aquí cada árbol nuevo busca algo que corregir, aunque solo quede ruido.
+:::
+
+## ¿Qué elegimos en *boosting*?
+
+```{r}
+#| include: false
+# Error según el número de árboles, con las obras. Promedio de 6 muestras
+set.seed(2027)
+B_max <- 600
+renombrar <- function(d) { names(d)[names(d) == "retraso"] <- "y"; d }
+por_ronda <- Reduce(`+`, replicate(6, {
+  d <- renombrar(simular_obras(200)); s <- boosting(d, list(d, renombrar(nuevas)), B_max, 0.1, 2)
+  rbind(colMeans((s[[1]] - d$y)^2), colMeans((s[[2]] - nuevas$retraso)^2))
+}, simplify = FALSE)) / 6
+fondo <- which.min(por_ronda[2, ])
+stopifnot(por_ronda[2, B_max] > por_ronda[2, fondo] + 0.5)
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.4
+series <- c("Entrenamiento", "Datos nuevos")
+d <- data.frame(b = rep(1:B_max, each = 2), e = as.vector(por_ronda), s = series)
+ggplot(subset(d, b >= 5), aes(b, e, colour = s)) +
+  geom_vline(xintercept = fondo, colour = naranja, linetype = "dotted") +
+  geom_line(aes(linetype = s), linewidth = 0.8) +
+  annotate("text", x = 420, y = c(por_ronda[1, 420] + 3.5, por_ronda[2, 420] + 3.5), label = series, family = "serif", size = 3.7) +
+  scale_colour_manual(values = c(Entrenamiento = celeste, "Datos nuevos" = azul)) +
+  scale_linetype_manual(values = c(Entrenamiento = "22", "Datos nuevos" = "solid")) +
+  coord_cartesian(ylim = c(0, 26)) + labs(x = "Número de árboles", y = "MSE")
+```
+
+| **Hiperparámetro** | **Qué controla** |
+|:----------------------|:---------------------------------------------------------|
+| Número de árboles | Con demasiados, **sobreajusta** |
+| Tasa de aprendizaje | Más pequeña: avanza de a poco y necesita más árboles |
+| Tamaño de cada árbol | Se prefieren pequeños, de pocas divisiones |
+
+\vspace{-3mm}
+
+Vuelve la **curva en U**. Los tres se eligen con **validación cruzada**.
+
+\vspace{-2mm}
+
+\nota{Obras simuladas. Tasa de 0,1 y árboles de dos niveles. Promedio de 6 muestras.}
+
+::: notes
+En estos datos el fondo está cerca de los `r fondo` árboles. La curva sube despacio, así que no hace falta acertar el número exacto. Los tres se eligen juntos: si bajamos la tasa, necesitamos más árboles. Nombres que verán en artículos: gradient boosting, GBM y XGBoost, todos de esta familia.
+:::
+
+## Las tres formas, lado a lado
+
+| | ***Bagging*** | ***Random forest*** | ***Boosting*** |
+|:-----------------|:-------------------|:-------------------|:-------------------|
+| Cómo combina | Promedia o vota | Promedia o vota | Suma correcciones |
+| Los árboles van | Por separado | Por separado | Uno tras otro |
+| Cada árbol es | Grande | Grande | Pequeño |
+| Reduce más | La varianza | La varianza | El sesgo |
+| Con más árboles | Se estabiliza | Se estabiliza | **Sobreajusta** |
+| Qué elegimos | Casi nada | Cuántas variables | Tres cosas |
+
+\vspace{-3mm}
+
+- ***Random forest*** es un buen punto de partida: exige pocos ajustes.
+- ***Boosting*** puede predecir mejor, pero exige elegir con más cuidado.
+- Ninguno gana siempre: los **comparamos** con los mismos datos.
+
+\nota{Resumen de la clase. James et al. (2021), cap. 8.}
+
+::: notes
+Pedir que completen la fila de sobreajuste antes de mostrarla. Como los árboles, ninguno de los tres necesita estandarizar las variables. Lo que se pierde es la lectura: 300 árboles no se pueden dibujar ni seguir pregunta por pregunta. De eso trata la última parte.
+:::
+
+## ¿Qué variables usa el modelo?
+
+```{r}
+#| include: false
+imp <- importance(m_rf, type = 1, scale = FALSE)[, 1]
+```
+
+Con 300 árboles no hay un dibujo que leer. ¿Cuánto **empeora** sin una variable?
+
+:::: {.columns .onlytextwidth}
+::: {.column width="46%"}
+```{r}
+#| fig-width: 3.7
+#| fig-height: 1.8
+di <- data.frame(v = as.numeric(imp), n = names(imp)); di$n <- factor(nombres[di$n], levels = nombres[di$n][order(di$v)])
+ggplot(di, aes(v, n)) + geom_col(fill = celeste, width = 0.65) +
+  labs(x = "Aumento del MSE", y = NULL) + theme(axis.ticks.y = element_blank())
+```
+:::
+
+::: {.column width="51%"}
+**Importancia de una variable:**
+
+1. **Desordenamos** al azar sus valores entre las obras.
+2. El mismo modelo vuelve a predecir.
+3. Vemos cuánto **sube el error**.
+:::
+::::
+
+- Si sube mucho, el modelo **dependía** de ella.
+- Monto y plazo se parecen: **se reparten** la importancia.
+- Ser importante para el modelo **no es ser causa**.
+
+\nota{Datos simulados: \textit{random forest} con 200 obras. Calculado con las obras OOB.}
+
+::: notes
+Al desordenar la columna, cada obra recibe el monto de otra: la variable sigue ahí, pero ya no informa. La población no aportaba nada en la simulación y por eso queda cerca de cero. Es importancia para este modelo, no para el fenómeno. Existe otra medida muy usada, SHAP, que reparte la predicción de cada caso entre las variables; tiene los mismos límites: describe al modelo, no las causas. No la vemos en el curso, basta con reconocer el nombre.
+:::
+
+## ¿Cómo cambia la predicción con una variable?
+
+```{r}
+#| include: false
+montos <- seq(quantile(obras$monto, 0.03), quantile(obras$monto, 0.97), length.out = 30)
+pdp <- sapply(montos, function(k) mean(predict(m_rf, transform(obras, monto = k))))
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="46%"}
+```{r}
+#| fig-width: 3.7
+#| fig-height: 2.4
+ggplot(data.frame(montos, pdp), aes(montos, pdp)) +
+  geom_line(colour = azul, linewidth = 0.9) +
+  geom_rug(data = obras, aes(x = monto), inherit.aes = FALSE, colour = gris, alpha = 0.5) +
+  coord_cartesian(xlim = range(montos)) +
+  labs(x = "Monto (millones de soles)", y = "Retraso predicho (meses)")
+```
+:::
+
+::: {.column width="51%"}
+**Dependencia parcial:**
+
+1. Fingimos que **todas** las obras tienen un monto de 5 millones, y promediamos las predicciones.
+2. Repetimos con 6, 7, 8...
+3. Unimos los puntos.
+:::
+::::
+
+**Se lee así:** el modelo predice más retraso cuando el monto es mayor. **No** se lee: reducir el monto reduciría el retraso.
+
+\nota{Datos simulados. Rayas: obras observadas. Donde hay pocas, la curva es menos confiable.}
+
+::: notes
+En inglés, partial dependence plot, PDP. Las demás variables se quedan con sus valores reales. Un problema: con variables muy parecidas se crean combinaciones poco creíbles, como una obra enorme con un plazo de dos meses. Es la figura principal del artículo que sigue.
+:::
+
+## Un caso real: mujeres en el legislativo y gasto público
+
+¿Hace falta un **mínimo** de legisladoras para que cambie el gasto público?
+
+| **Elemento** | **Funk et al. (2022)** |
+|:-----------------|:-------------------------------------------------------------|
+| Qué se predice | Gasto en educación, salud y defensa, como % del PBI |
+| Casos | 149 países, de 2000 a 2016 |
+| Variables | 35, entre ellas el % de mujeres en el legislativo |
+| Modelo | *Random forest*: 300 árboles, 14 variables por división |
+| Cómo se eligió | Validación cruzada |
+
+\medskip
+
+¿Por qué árboles? Porque no saben de antemano **qué forma** tiene la relación.
+
+\nota{Funk et al. (2022), pp. 372--379.}
+
+::: notes
+Es la lectura de la semana. A ese mínimo la literatura lo llama masa crítica. Las teorías proponen umbrales distintos: 30% es el más citado, pero hay de 15% a 50% (p. 374). Un modelo lineal obliga a decidir la forma antes de mirar los datos. Es un uso exploratorio: buscan una forma, no una predicción para decidir a quién atender. Preguntar en qué se diferencia de los casos del curso.
+:::
+
+## ¿Qué encontraron y qué podemos concluir?
+
+- **Importancia:** el % de mujeres es la 3.ª de 35 variables para educación.
+- **Dependencia parcial:** cerca del 20% de mujeres, el gasto **predicho** en educación sube de 4,4% a casi 4,8% del PBI.
+
+| **Sí podemos decir** | **No podemos decir** |
+|:-------------------------------------|:----------------------------------------|
+| Ayuda a **predecir** el gasto | Más legisladoras **causan** más gasto |
+| La relación tendría saltos | El quiebre está **exactamente** en 20% |
+
+Los autores reconocen que el método ayuda poco a explicar **por qué**.
+
+**Para conversar:** ¿qué otras razones explicarían que ambos vayan juntos?
+
+\nota{Funk et al. (2022), pp. 379--382 y 389.}
+
+::: notes
+Aunque lo reconocen, el texto habla varias veces de efectos: buen ejemplo para la lectura crítica. Es la 8.ª variable para salud y la 10.ª para defensa. Respuestas posibles: países más ricos o más democráticos, ideología del gobierno, paso del tiempo. Los autores incluyen varias de estas variables, pero eso no convierte el resultado en causal. Recordar la semana 10: el valor exacto de un corte depende de la muestra. Los autores también lo prueban con una regresión y encuentran una relación clara solo en el tramo intermedio, entre 20,5% y 39,5% (p. 387). Solo si preguntan: cada país aparece varios años, y los autores reconocen que el método supone casos independientes (p. 386).
+:::
+
+## Para cerrar
+
+- Un árbol cambia mucho con la muestra. **Combinar muchos** es más estable.
+- ***Bagging*** entrena cada árbol con una muestra *bootstrap* y promedia.
+- ***Random forest*** además sortea variables: árboles **menos parecidos**.
+- ***Boosting*** suma árboles pequeños que corrigen. Con demasiados, **sobreajusta**.
+- La **importancia** de una variable describe al modelo, **no las causas**.
+
+\definicion{Para la próxima semana}{Si solo podemos supervisar algunas obras, ¿cuáles elegimos y qué sabíamos de ellas a tiempo?}
+
+\nota{La semana 12 es práctica: obras públicas paralizadas (tentativo).}

@@ -23,7 +23,6 @@ execute:
 - El problema: cuando un solo corte no alcanza
 - Árbol de regresión: cómo se elige cada división
 - Árbol de clasificación: el índice de Gini
-- Interacciones
 - La poda: penalizar los árboles grandes
 - La inestabilidad: pocos datos distintos, otro árbol
 - Leer un árbol no es explicar
@@ -32,7 +31,7 @@ execute:
 \nota{Lecturas: James et al. (2021), cap. 8; Montgomery y Olivella (2018).}
 
 ::: notes
-Tiempos sugeridos (150 min): el problema y las partes del árbol, 20 min; árbol de regresión, 30 min; clasificación e interacciones, 25 min; pausa, 10 min; poda, 30 min; inestabilidad y lectura, 30 min; cierre, 5 min. Si falta tiempo, la diapositiva final de obras es la primera que se puede saltar.
+Tiempos sugeridos (150 min): el problema y las partes del árbol, 20 min; árbol de regresión, 30 min; clasificación, 25 min; pausa, 10 min; poda, 30 min; inestabilidad y lectura, 30 min; cierre, 5 min.
 :::
 
 ```{r}
@@ -149,9 +148,9 @@ Empezar preguntando cómo resolverían el problema sin crear la variable al cuad
 ```{r}
 #| include: false
 # 200 obras. En la simulación, la distancia solo importa en las obras grandes
-simular_obras <- function(n, interaccion = TRUE) {
+simular_obras <- function(n) {
   monto <- runif(n, 1, 20); horas <- runif(n, 0, 12)
-  media <- if (interaccion) ifelse(monto < 8, 3, ifelse(horas < 5, 6, 13)) else 0.5 * monto + 0.6 * horas
+  media <- ifelse(monto < 8, 3, ifelse(horas < 5, 6, 13))
   data.frame(monto, horas, retraso = pmax(0, media + rnorm(n, sd = 2.5)))
 }
 set.seed(2027)
@@ -838,7 +837,6 @@ Retoma la semana 5: que LASSO elija una variable no la convierte en causa. Recor
 | Comunicar | Se sigue pregunta por pregunta, sin fórmulas |
 | Escalas | **No** hay que estandarizar, a diferencia de kNN y SVM |
 | Categorías | Las usa directamente |
-| Interacciones y saltos | Puede encontrarlos sin que los indiquemos |
 | Relaciones rectas | Las aproxima con escalones: OLS suele hacerlo mejor |
 | Estabilidad | **Baja:** pocos casos distintos dan otro árbol |
 | Predicción | Suele quedar por debajo de otros métodos |
@@ -850,7 +848,7 @@ Retoma la semana 5: que LASSO elija una variable no la convierte en causa. Recor
 \nota{Resumen de la clase. James et al. (2021), cap. 8; Montgomery y Olivella (2018), pp. 731--733.}
 
 ::: notes
-Sirve como primer modelo y para explorar interacciones. En una política pública, poder explicar la regla es valioso: a una entidad se le puede decir por qué su obra fue priorizada. Pero hay que decir también que otra muestra daría otra regla. Un árbol muy grande deja de ser fácil de leer.
+Sirve como primer modelo. En una política pública, poder explicar la regla es valioso: a una entidad se le puede decir por qué su obra fue priorizada. Pero hay que decir también que otra muestra daría otra regla. Un árbol muy grande deja de ser fácil de leer.
 :::
 
 ## Para cerrar
@@ -858,7 +856,7 @@ Sirve como primer modelo y para explorar interacciones. En una política públic
 - Un árbol divide los datos con **preguntas sucesivas**. Predice el promedio o la clase más frecuente de cada hoja.
 - Elige cada división con el **RSS** o con el **Gini**, sin mirar hacia adelante.
 - Sin límite, **memoriza**. La **poda** penaliza cada hoja, y $\alpha$ se elige con validación cruzada.
-- Encuentra **interacciones** y es fácil de leer, pero leer **no es explicar**.
+- Es fácil de leer, pero leer **no es explicar**.
 - Es **inestable**: unos pocos casos distintos pueden dar otro árbol.
 
 \definicion{Para la próxima semana}{Si un solo árbol cambia tanto con los datos, ¿qué pasa si combinamos muchos?}
