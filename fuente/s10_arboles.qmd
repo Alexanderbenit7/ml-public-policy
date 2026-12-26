@@ -1,0 +1,870 @@
+---
+title: "Árboles de decisión"
+subtitle: "Semana 10, 2027-1"
+author: "Alexander Benites"
+institute: "Facultad de Ciencias Sociales - PUCP"
+lang: es
+format:
+  beamer:
+    aspectratio: 169
+    classoption: t
+    include-in-header: estilo.tex
+    fig-align: center
+    highlight-style: github
+    code-block-bg: "#F3F6FB"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+## Hoja de ruta
+
+- El problema: cuando un solo corte no alcanza
+- Árbol de regresión: cómo se elige cada división
+- Árbol de clasificación: el índice de Gini
+- Interacciones
+- La poda: penalizar los árboles grandes
+- La inestabilidad: pocos datos distintos, otro árbol
+- Leer un árbol no es explicar
+- Cierre
+
+\nota{Lecturas: James et al. (2021), cap. 8; Montgomery y Olivella (2018).}
+
+::: notes
+Tiempos sugeridos (150 min): el problema y las partes del árbol, 20 min; árbol de regresión, 30 min; clasificación e interacciones, 25 min; pausa, 10 min; poda, 30 min; inestabilidad y lectura, 30 min; cierre, 5 min. Si falta tiempo, la diapositiva final de obras es la primera que se puede saltar.
+:::
+
+```{r}
+#| include: false
+# Preparación común. Los datos de los gráficos son simulados o ilustrativos.
+library(ggplot2)
+library(rpart)                             # árboles (viene con R)
+library(class)                             # kNN (viene con R)
+options(OutDec = ",")                      # coma decimal
+azul <- "#17375E"; celeste <- "#4A8FD6"; claro <- "#DCE8F5"
+gris <- "#7A8696"; naranja <- "#D9731A"
+theme_set(theme_classic(base_size = 11, base_family = "serif") +
+            theme(strip.background = element_blank(),
+                  strip.text = element_text(colour = azul, size = 11),
+                  legend.position = "none"))
+dec <- function(x, d = 2) format(round(x, d), nsmall = d, trim = TRUE)
+pct <- function(x) paste0(round(100 * x), "%")
+mse <- function(real, pred) mean((real - pred)^2)
+
+# Las dos clases siempre se ven igual: A, círculo celeste; B, triángulo naranja
+clases <- list(scale_colour_manual(values = c(A = celeste, B = naranja)),
+               scale_shape_manual(values = c(A = 16, B = 17)),
+               scale_fill_manual(values = c(A = celeste, B = naranja)))
+
+# Ajusta un árbol. cp es la penalidad (alfa) en la escala de rpart
+arbol <- function(formula, datos, cp = 0, minimo = 1, ...)
+  rpart(formula, datos, cp = cp, minbucket = minimo, minsplit = 2 * minimo,
+        maxcompete = 0, maxsurrogate = 0, ...)
+hojas <- function(m) sum(m$frame$var == "<leaf>")
+
+# Dibuja un árbol de rpart con ggplot2. A la izquierda va siempre el "sí"
+dibujar <- function(m, pregunta, hoja, tam = 3.8, margen = 0.45) {
+  fr <- m$frame; id <- as.numeric(rownames(fr))
+  interno <- fr$var != "<leaf>"
+  corte <- ncat <- rep(NA, nrow(fr))
+  corte[interno] <- m$splits[, "index"]; ncat[interno] <- m$splits[, "ncat"]
+  nodos <- NULL; ramas <- NULL; sig <- 0
+  poner <- function(n, prof) {
+    i <- which(id == n)
+    if (!interno[i]) { sig <<- sig + 1; x <- sig; texto <- hoja(fr[i, ]) } else {
+      hijos <- if (ncat[i] < 0) c(2 * n, 2 * n + 1) else c(2 * n + 1, 2 * n)
+      xs <- c(poner(hijos[1], prof + 1), poner(hijos[2], prof + 1)); x <- mean(xs)
+      texto <- pregunta(as.character(fr$var[i]), corte[i])
+      ramas <<- rbind(ramas, data.frame(x = x, y = -prof, xend = xs, yend = -prof - 1, r = c("sí", "no")))
+    }
+    nodos <<- rbind(nodos, data.frame(x, y = -prof, texto, hoja = !interno[i]))
+    x
+  }
+  poner(1, 0)
+  ggplot(nodos, aes(x, y)) +
+    geom_segment(data = ramas, aes(xend = xend, yend = yend), colour = gris, linewidth = 0.4) +
+    geom_label(data = ramas, aes((x + xend) / 2, (y + yend) / 2, label = r), family = "serif",
+               size = tam * 0.95, colour = gris, label.size = 0, label.padding = unit(0.6, "mm")) +
+    geom_label(aes(label = texto, fill = hoja), family = "serif", size = tam, lineheight = 0.9,
+               colour = azul, label.size = 0.25, label.padding = unit(1.3, "mm")) +
+    scale_fill_manual(values = c("TRUE" = claro, "FALSE" = "white")) +
+    scale_x_continuous(limits = range(nodos$x) + c(-1, 1) * margen) +
+    scale_y_continuous(limits = range(nodos$y) + c(-0.3, 0.25)) + theme_void() +
+    theme(legend.position = "none", plot.title = element_text(family = "serif", size = 11, colour = azul, hjust = 0.5))
+}
+```
+
+## Objetivos de la sesión
+
+- Entender qué es un **árbol de decisión** y cómo divide los datos con preguntas de sí o no.
+- Comprender cómo elige cada división: **RSS** si $Y$ es un número, **Gini** si es una categoría.
+- Entender la **poda** como respuesta al sobreajuste.
+- Reconocer su mayor límite: la **inestabilidad**.
+
+\definicion{La pregunta de hoy}{¿Y si predecimos con una secuencia de preguntas simples?}
+
+## El problema: un solo corte no alcanza
+
+En la semana 7, los **moderados** votaban a favor y **ambos extremos**, en contra.
+
+```{r}
+#| include: false
+# Los mismos congresistas de la semana 7
+set.seed(2027)
+pos <- c(runif(16, -1.15, 1.15), runif(9, -3, -1.6), runif(9, 1.6, 3))
+cong <- data.frame(x1 = pos, y = factor(rep(c("A", "B"), c(16, 18))))
+m_cong <- arbol(y ~ x1, cong, minimo = 5)
+cortes <- sort(m_cong$splits[, "index"])
+stopifnot(length(cortes) == 2, all(predict(m_cong, type = "class") == cong$y))
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.25
+ggplot(cong, aes(x1, 0)) +
+  geom_hline(yintercept = 0, colour = gris, linewidth = 0.4) +
+  geom_vline(xintercept = cortes, colour = azul, linewidth = 0.9) +
+  geom_point(aes(colour = y, shape = y), size = 3) +
+  annotate("text", x = c(-2.3, 0, 2.3), y = 0.65, label = c("En contra", "A favor", "En contra"),
+           family = "serif", size = 3.8, colour = c(naranja, celeste, naranja)) +
+  clases + scale_x_continuous(breaks = -3:3) + coord_cartesian(ylim = c(-0.5, 1)) +
+  labs(x = "Posición ideológica: de izquierda a derecha", y = NULL) +
+  theme(axis.line.y = element_blank(), axis.text.y = element_blank(), axis.ticks.y = element_blank())
+```
+
+- **Ningún corte** por sí solo separa los votos. SVM usaba un kernel.
+- Otra salida: **dos preguntas seguidas**.
+    1. ¿Está a la izquierda de $`r sub(",", "{,}", dec(cortes[1], 1))`$? Si es sí, **en contra**.
+    2. Si no, ¿está a la derecha de `r dec(cortes[2], 1)`? Si es sí, **en contra**. Si no, **a favor**.
+
+\nota{Datos simulados: los mismos de la semana 7. Las líneas son los cortes que eligió un árbol.}
+
+::: notes
+Empezar preguntando cómo resolverían el problema sin crear la variable al cuadrado. Los dos cortes no los pusimos nosotros: los encontró el algoritmo. El resto de la clase explica cómo los encuentra.
+:::
+
+## ¿Qué son los árboles de decisión?
+
+```{r}
+#| include: false
+# 200 obras. En la simulación, la distancia solo importa en las obras grandes
+simular_obras <- function(n, interaccion = TRUE) {
+  monto <- runif(n, 1, 20); horas <- runif(n, 0, 12)
+  media <- if (interaccion) ifelse(monto < 8, 3, ifelse(horas < 5, 6, 13)) else 0.5 * monto + 0.6 * horas
+  data.frame(monto, horas, retraso = pmax(0, media + rnorm(n, sd = 2.5)))
+}
+set.seed(2027)
+obras <- simular_obras(200)
+m_obras <- arbol(retraso ~ monto + horas, obras, cp = 0.05, minimo = 10)
+stopifnot(hojas(m_obras) == 3)
+c_monto <- m_obras$splits["monto", "index"]; c_horas <- m_obras$splits["horas", "index"]
+prom <- function(filtro) mean(obras$retraso[filtro])
+r1 <- prom(obras$monto < c_monto)
+r2 <- prom(obras$monto >= c_monto & obras$horas < c_horas)
+r3 <- prom(obras$monto >= c_monto & obras$horas >= c_horas)
+nombre <- c(monto = "Monto", horas = "Distancia", plazo = "Plazo", ampliaciones = "Ampliaciones")
+unidad <- c(monto = " millones", horas = " horas", plazo = " meses", ampliaciones = "")
+preg_obra <- function(v, k) paste0("¿", nombre[v], " < ", dec(k, 1), unidad[v], "?")
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="49%"}
+```{r}
+#| fig-width: 3.9
+#| fig-height: 2.55
+dibujar(m_obras, preg_obra, function(f) paste0(dec(f$yval, 1), "\nmeses"))
+```
+:::
+
+::: {.column width="48%"}
+¿Cuántos **meses de retraso** tendrá una obra pública?
+
+- **Nodo raíz:** la primera pregunta. Contiene todas las obras.
+- **Nodo interno:** recibe un grupo de obras y lo parte en dos.
+- **Hoja** (nodo terminal): no se divide más. Aquí está **la predicción**.
+:::
+::::
+
+Para predecir una obra, se responden las preguntas **de arriba hacia abajo**.
+
+\nota{Datos simulados: 200 obras. Distancia: horas de viaje a la capital de la región. Celeste: hojas.}
+
+::: notes
+Pedir que predigan una obra de 15 millones a 9 horas de la capital, y otra de 3 millones a 9 horas. En inglés: root node, decision node, leaf node. La cantidad de hojas dice cuántas predicciones distintas puede dar el árbol: aquí, tres.
+:::
+
+## El árbol divide el espacio en regiones
+
+:::: {.columns .onlytextwidth}
+::: {.column width="49%"}
+```{r}
+#| fig-width: 3.9
+#| fig-height: 2.6
+ggplot(obras, aes(monto, horas)) +
+  annotate("rect", xmin = c(1, c_monto, c_monto), xmax = c(c_monto, 20, 20), ymin = c(0, 0, c_horas),
+           ymax = c(12, c_horas, 12), fill = celeste, alpha = c(0.06, 0.18, 0.42)) +
+  geom_point(colour = gris, size = 0.7) +
+  annotate("segment", x = c(c_monto, c_monto), xend = c(c_monto, 20), y = c(0, c_horas), yend = c(12, c_horas),
+           colour = azul, linewidth = 0.9) +
+  annotate("label", x = c((1 + c_monto) / 2, (20 + c_monto) / 2, (20 + c_monto) / 2),
+           y = c(6, c_horas / 2, (12 + c_horas) / 2), label = paste0("R", 1:3, "\n", dec(c(r1, r2, r3), 1), " meses"),
+           family = "serif", size = 3.5, colour = azul, lineheight = 0.9, label.size = 0) +
+  coord_cartesian(xlim = c(1, 20), ylim = c(0, 12), expand = FALSE) +
+  labs(x = "Monto (millones de soles)", y = "Distancia (horas)")
+```
+:::
+
+::: {.column width="48%"}
+Es **el mismo árbol**, visto en un plano.
+
+- Cada punto es una obra.
+- Cada pregunta traza una **línea recta**, horizontal o vertical.
+- Cada hoja es un **rectángulo**.
+- La predicción es el **promedio** de las obras que cayeron ahí.
+:::
+::::
+
+Dos obras del mismo rectángulo reciben **la misma predicción**.
+
+\nota{Las mismas 200 obras simuladas. Más celeste: más retraso promedio. James et al. (2021), cap. 8.}
+
+::: notes
+Es la partición del espacio de predictores que menciona el sílabo. Conecta con kNN: allí se promediaba o votaba entre los vecinos; aquí, entre los casos de la misma región, y las regiones las define el algoritmo.
+:::
+
+## Ejemplo: ¿dónde hacemos el primer corte?
+
+```{r}
+#| include: false
+# El ejemplo de los seis países
+paises <- data.frame(pais = LETTERS[1:6], desempleo = c(4, 5, 8, 9, 10, 11), anios = c(1, 5, 3, 3, 6, 6),
+                     aprobacion = c(72, 68, 44, 41, 38, 35), norte = c(1, 1, 0, 0, 1, 0), reelecto = c(1, 1, 0, 0, 0, 0))
+rss  <- function(y) sum((y - mean(y))^2)
+gini <- function(y) 1 - mean(y)^2 - (1 - mean(y))^2
+# RSS total y Gini ponderado de una división
+div_rss  <- function(v, k, d = paises) { i <- d[[v]] < k; rss(d$aprobacion[i]) + rss(d$aprobacion[!i]) }
+div_gini <- function(v, k, d = paises) { i <- d[[v]] < k; mean(i) * gini(d$reelecto[i]) + mean(!i) * gini(d$reelecto[!i]) }
+stopifnot(div_rss("desempleo", 6.5) == 53)
+```
+
+Predecimos la **aprobación presidencial** con el desempleo y los años en el cargo.
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+
+| **País** | **Desemp.** | **Años** | **Aprob.** |
+|:------|:--------|:------|:-------|
+| A | 4% | 1 | 72% |
+| B | 5% | 5 | 68% |
+| C | 8% | 3 | 44% |
+| D | 9% | 3 | 41% |
+| E | 10% | 6 | 38% |
+| F | 11% | 6 | 35% |
+
+:::
+
+::: {.column width="50%"}
+Probemos **desempleo < 6,5**:
+
+- **Sí** (A y B): promedio **70**.
+    - $\text{RSS} = 2^2 + (-2)^2 = 8$
+- **No** (C, D, E y F): promedio **39,5**.
+    - $\text{RSS} = 4{,}5^2 + 1{,}5^2 + (-1{,}5)^2 + (-4{,}5)^2 = 45$
+
+\medskip
+
+**RSS total: $8 + 45 = 53$.** ¿Es poco?
+:::
+::::
+
+\nota{Datos ilustrativos. El 6,5 es el punto medio entre 5 y 8, dos valores seguidos de desempleo.}
+
+::: notes
+Antes de mostrar el cálculo, tapar la derecha y preguntar qué pregunta harían ellos para separar a los países. Es el mismo RSS de la semana 4: aquí la predicción de cada país es el promedio de su grupo. Sin dividir, el promedio es 49,7 y el RSS es 1293,3.
+:::
+
+## Comparamos todos los cortes posibles
+
+```{r}
+#| include: false
+tabla_rss <- data.frame(v = rep(c("desempleo", "anios"), c(5, 3)), k = c(4.5, 6.5, 8.5, 9.5, 10.5, 2, 4, 5.5))
+tabla_rss$rss <- mapply(div_rss, tabla_rss$v, tabla_rss$k)
+fila_rss <- function(i) {
+  t <- tabla_rss[i, ]; n <- if (t$rss == min(tabla_rss$rss)) "**" else ""
+  k <- if (t$k %% 1 == 0) t$k else dec(t$k, 1)
+  paste0("| ", n, if (t$v == "desempleo") "Desempleo" else "Años en cargo", n, " | ", n, "< ", k, n, " | ", n, if (t$rss == 53) "53" else dec(t$rss + 1e-6, 1), n, " |")
+}
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="49%"}
+
+| **Variable** | **Corte** | **RSS total** |
+|:-----------------|:--------|:----------|
+`r paste(sapply(1:8, fila_rss), collapse = "\n")`
+
+:::
+
+::: {.column width="48%"}
+El algoritmo hace siempre lo mismo:
+
+1. Ordena cada variable y prueba un corte **entre cada par** de valores.
+2. Calcula el **RSS total** de cada división.
+3. Elige la variable y el corte con **menor RSS**.
+
+\medskip
+
+Gana **desempleo < 6,5**: es el nodo raíz.
+:::
+::::
+
+\nota{Datos ilustrativos. Sin dividir, el RSS es `r dec(rss(paises$aprobacion), 1)`.}
+
+::: notes
+Son 8 cortes porque el desempleo tiene 6 valores distintos (5 puntos medios) y los años tienen 4 (3 puntos medios). Si quieren verificar uno en clase: desempleo < 8,5 deja a A, B y C (promedio 61,3; RSS 458,7) y a D, E y F (promedio 38; RSS 18). Total 476,7. Años < 4 deja a A, C y D (584,7) y a B, E y F (666). Total 1250,7: casi no mejora frente a no dividir.
+:::
+
+## Luego se repite dentro de cada grupo
+
+```{r}
+#| include: false
+derecha <- subset(paises, desempleo > 6.5)
+stopifnot(div_rss("desempleo", 9.5, derecha) == 9, div_rss("anios", 4.5, derecha) == 9)
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+```{r}
+#| fig-width: 3.7
+#| fig-height: 2.5
+ggplot(paises, aes(desempleo, anios)) +
+  annotate("rect", xmin = c(3, 6.5, 9.5), xmax = c(6.5, 9.5, 12), ymin = 0, ymax = 8, fill = celeste,
+           alpha = c(0.42, 0.18, 0.06)) +
+  geom_vline(xintercept = 6.5, colour = azul, linewidth = 0.9) +
+  geom_vline(xintercept = 9.5, colour = azul, linewidth = 0.9, linetype = "dashed") +
+  geom_point(colour = azul, size = 2) +
+  geom_text(aes(label = pais), family = "serif", size = 3.6, nudge_y = 0.6) +
+  annotate("text", x = c(4.75, 8, 10.75), y = 7.5, label = c("70%", "42,5%", "36,5%"), family = "serif", size = 3.8, colour = azul) +
+  coord_cartesian(xlim = c(3, 12), ylim = c(0, 8), expand = FALSE) +
+  scale_x_continuous(breaks = seq(4, 11, 1)) +
+  labs(x = "Desempleo (%)", y = "Años en el cargo")
+```
+:::
+
+::: {.column width="50%"}
+Ahora solo miramos a **C, D, E y F**. Su RSS era 45.
+
+- Mejor corte: **desempleo < 9,5**. El RSS del grupo baja de 45 a **9**.
+- Quedan tres hojas: tres predicciones.
+- Se puede seguir hasta que cada país tenga **su propia hoja**.
+:::
+::::
+
+\medskip
+
+**Partición binaria recursiva:** dividir en dos, y volver a dividir cada parte.
+
+\nota{Datos ilustrativos. Línea punteada: segunda división. Arriba: aprobación predicha.}
+
+::: notes
+Detalle que conviene guardar para el final: en este grupo, años < 4,5 separa exactamente a los mismos países y también da RSS 9. Es un empate. El árbol muestra una sola variable y no avisa que la otra servía igual. El software se detiene cuando un grupo tiene muy pocos casos; por eso, con seis países, rpart no divide nada si no se cambian sus valores por defecto.
+:::
+
+## El árbol no mira hacia adelante
+
+Hay **conflicto** solo si el presidente y el Congreso son de **distinto** signo:
+
+| **Presidente** | **Congreso** | **Casos** | **¿Conflicto?** |
+|:---------------|:---------------|:----------|:------------|
+| Izquierda | Izquierda | 25 | No |
+| Izquierda | Derecha | 25 | Sí |
+| Derecha | Izquierda | 25 | Sí |
+| Derecha | Derecha | 25 | No |
+
+```{r}
+#| include: false
+signos <- expand.grid(presidente = 0:1, congreso = 0:1, caso = 1:25)
+signos$y <- factor(signos$presidente != signos$congreso)
+stopifnot(hojas(rpart(y ~ presidente + congreso, signos)) == 1)
+```
+
+- Con **una sola** pregunta, cada grupo queda mitad y mitad: no mejora nada.
+- Con **dos** preguntas acertaríamos en todo. Pero el árbol no llega a verlo.
+- Es ***greedy***: elige la mejor división **de ese momento** y no la revisa.
+
+\nota{Datos ilustrativos. Con estos 100 casos, el paquete \texttt{rpart} no hace ninguna división.}
+
+::: notes
+Greedy se suele traducir como voraz. La alternativa sería probar todos los árboles posibles, pero son demasiados aun con pocas variables. Por eso el árbol que obtenemos es bueno, no necesariamente el mejor posible. El ejemplo es extremo: en datos reales casi siempre hay alguna mejora en el primer corte, como con los congresistas. También es la razón para no detenerse demasiado pronto, que veremos en la poda.
+:::
+
+## Árbol de clasificación
+
+Si $Y$ es una **categoría**, la hoja predice **la clase más frecuente**.
+
+| **Hoja** | **Casos** | **Desertan** | **Proporción** | **Umbral 0,5** | **Umbral 0,2** |
+|:-----|:------|:----------|:------------|:-------------|:-------------|
+| 1 | 20 | 1 | 0,05 | No deserta | No deserta |
+| 2 | 10 | 3 | 0,30 | No deserta | **Deserta** |
+| 3 | 10 | 7 | 0,70 | **Deserta** | **Deserta** |
+
+\medskip
+
+- La hoja también da una **proporción**: sirve como probabilidad estimada.
+- Elegir la clase más frecuente equivale a usar un umbral de **0,5**.
+- Con eventos raros, como la deserción, podemos **mover el umbral**.
+
+\nota{Datos ilustrativos: 40 estudiantes. Es la misma idea del umbral de la semana 4.}
+
+::: notes
+Preguntar qué umbral usarían si acompañar a un estudiante es fácil y perderlo es grave. Con las proporciones se calcula también el ROC AUC. Como todos los casos de una hoja comparten la misma proporción, un árbol pequeño ordena de forma gruesa. En hojas con muy pocos casos la proporción es poco confiable.
+:::
+
+## ¿Cómo medimos la pureza de un nodo?
+
+Buscamos cortes que dejen grupos **puros**, donde una sola clase domine.
+
+\vspace{-3mm}
+
+$$
+\text{Gini} = 1 - \big(p_{\text{sí}}^2 + p_{\text{no}}^2\big)
+$$
+
+| **Países en el nodo** | **Cálculo** | **Gini** | **Lectura** |
+|:-----------------------|:--------------------------|:-------|:-----------------------|
+| 4 reelectos, 0 no | $1 - (1^2 + 0^2)$ | 0 | Puro |
+| 3 reelectos, 1 no | $1 - (0{,}75^2 + 0{,}25^2)$ | 0,375 | Algo mezclado |
+| 2 reelectos, 2 no | $1 - (0{,}5^2 + 0{,}5^2)$ | **0,5** | El más mezclado |
+
+**Menor Gini, nodo más puro.** Cumple el papel que tenía el RSS.
+
+\nota{Datos ilustrativos. $p$: proporción de cada clase. El máximo es 0,5 solo cuando hay dos clases.}
+
+::: notes
+Aclarar que no es el Gini de la desigualdad de ingresos, aunque comparte el nombre. Existe otra medida, la entropía, que usa otra fórmula y suele dar árboles muy parecidos: basta con reconocer el nombre. ¿Por qué no usar directamente el porcentaje de mal clasificados? Porque distingue poco. Ejemplo con 40 casos, 20 y 20: una división en (15 y 5) y (5 y 15), y otra en (20 y 10) y (0 y 10), fallan ambas en 10 de 40. Pero la segunda deja un grupo puro, y Gini sí la prefiere: 0,33 contra 0,375.
+:::
+
+## El Gini de una división
+
+Predecimos la **reelección**. Probemos **desempleo < 4,5**:
+
+:::: {.columns .onlytextwidth}
+::: {.column width="50%"}
+
+| **País** | **Desemp.** | **Región** | **Reelecto** |
+|:------|:-------|:------|:---------|
+| A | 4% | Norte | Sí |
+| B | 5% | Norte | Sí |
+| C | 8% | Sur | No |
+| D | 9% | Sur | No |
+| E | 10% | Norte | No |
+| F | 11% | Sur | No |
+
+:::
+
+::: {.column width="46%"}
+- **Sí** (solo A): 1 reelecto, 0 no.
+    - $\text{Gini} = 1 - (1^2 + 0^2) = 0$
+- **No** (los demás): 1 reelecto, 4 no.
+    - $\text{Gini} = 1 - (0{,}2^2 + 0{,}8^2) = 0{,}32$
+
+\medskip
+
+Cada grupo pesa según **sus casos**:
+
+$$
+\tfrac{1}{6} \times 0 + \tfrac{5}{6} \times 0{,}32 = \mathbf{0{,}267}
+$$
+
+Ese es el Gini de la división.
+:::
+::::
+
+\nota{Datos ilustrativos. De los seis países, uno queda a un lado y cinco al otro.}
+
+::: notes
+¿Por qué ponderar? Sin el peso, aislar a un solo país parecería una gran división. Preguntar si hay un corte mejor antes de pasar a la siguiente.
+:::
+
+## ¿Qué división gana?
+
+```{r}
+#| include: false
+tabla_gini <- data.frame(v = c(rep("desempleo", 5), "norte"), k = c(4.5, 6.5, 8.5, 9.5, 10.5, 0.5))
+tabla_gini$g <- mapply(div_gini, tabla_gini$v, tabla_gini$k)
+fila_gini <- function(i) {
+  t <- tabla_gini[i, ]; n <- if (t$g == min(tabla_gini$g)) "**" else ""
+  paste0("| ", n, if (t$v == "norte") "Región" else "Desempleo", n, " | ", n,
+         if (t$v == "norte") "Norte o Sur" else paste("<", dec(t$k, 1)), n, " | ", n, if (t$g == 0) "0" else dec(t$g, 3), n, " |")
+}
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="47%"}
+
+| **Variable** | **Corte** | **Gini** |
+|:-----------|:-----------|:-------|
+`r paste(sapply(1:6, fila_gini), collapse = "\n")`
+
+:::
+
+::: {.column width="50%"}
+```{r}
+#| fig-width: 3.9
+#| fig-height: 2.15
+paises$clase <- ifelse(paises$reelecto == 1, "A", "B")
+ggplot(paises, aes(desempleo, norte)) +
+  annotate("rect", xmin = c(3, 6.5), xmax = c(6.5, 12), ymin = -0.6, ymax = 1.75, fill = c(celeste, naranja), alpha = 0.16) +
+  geom_vline(xintercept = 6.5, colour = azul, linewidth = 0.9) +
+  geom_point(aes(colour = clase, shape = clase), size = 3) +
+  geom_text(aes(label = pais), family = "serif", size = 3.5, nudge_y = 0.27) +
+  annotate("text", x = c(4.75, 9.25), y = 1.55, label = c("Reelectos", "No reelectos"), family = "serif", size = 3.7,
+           colour = c(celeste, naranja)) +
+  clases + scale_y_continuous(breaks = 0:1, labels = c("Sur", "Norte")) + scale_x_continuous(breaks = 4:11) +
+  coord_cartesian(xlim = c(3, 12), ylim = c(-0.6, 1.75), expand = FALSE) + labs(x = "Desempleo (%)", y = NULL)
+```
+:::
+::::
+
+- **Desempleo < 6,5** tiene Gini 0: ambos grupos quedan puros.
+- **Región** no necesita números: el árbol también divide por **categorías**.
+
+\nota{Datos ilustrativos. Círculo: reelecto. Con solo seis casos, acertar en todo prueba poco.}
+
+::: notes
+Región: en el Norte hay 2 reelectos y 1 no, con Gini 0,444; en el Sur, 3 no reelectos, con Gini 0. El promedio ponderado es 0,222. Insistir en la nota: un ajuste perfecto con seis países no dice que el desempleo cause la derrota, ni que el corte de 6,5 sirva para otros países.
+:::
+
+## El problema: un árbol puede memorizar
+
+```{r}
+#| include: false
+# Los mismos datos de la semana 7: 200 casos para entrenar y 4000 nuevos
+simular <- function(n) {
+  x1 <- runif(n, -3, 3); x2 <- runif(n, -3, 3)
+  p <- plogis(1.5 * (x2 - 1.6 * sin(1.3 * x1)))
+  data.frame(x1, x2, y = factor(ifelse(rbinom(n, 1, p) == 1, "A", "B")))
+}
+set.seed(2027)
+entrena <- simular(200)
+nuevos  <- simular(4000)
+malla   <- expand.grid(x1 = seq(-3, 3, length.out = 150), x2 = seq(-3, 3, length.out = 150))
+vars    <- c("x1", "x2")
+error   <- function(pred, datos) mean(pred != datos$y)
+clase   <- function(m, datos) predict(m, datos, type = "class")
+grande  <- arbol(y ~ x1 + x2, entrena, xval = 0)
+e_grande <- c(error(clase(grande, entrena), entrena), error(clase(grande, nuevos), nuevos))
+stopifnot(e_grande[1] == 0)
+con_error <- function(titulo, e) paste0(titulo, "\nEntrenamiento: ", pct(e[1, ]), "\nDatos nuevos: ", pct(e[2, ]))
+zonas <- function(predicciones, titulos) {
+  d <- do.call(rbind, lapply(seq_along(titulos), function(i)
+    data.frame(malla, y = predicciones[[i]], panel = factor(titulos[i], levels = titulos))))
+  ggplot(d, aes(x1, x2)) +
+    geom_raster(aes(fill = y), alpha = 0.22) +
+    geom_contour(aes(z = as.numeric(y == "A")), breaks = 0.5, colour = azul, linewidth = 0.6) +
+    geom_point(data = entrena, aes(colour = y, shape = y), size = 0.9) +
+    facet_wrap(~ panel) + clases + coord_fixed(ratio = 0.8, expand = FALSE) +
+    labs(x = "Variable 1", y = "Variable 2") +
+    theme(axis.text = element_blank(), axis.ticks = element_blank(), panel.spacing = unit(6, "mm"))
+}
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="44%"}
+```{r}
+#| fig-width: 3.4
+#| fig-height: 2.6
+zonas(list(clase(grande, malla)), paste("Sin límite:", hojas(grande), "hojas"))
+```
+:::
+
+::: {.column width="53%"}
+Si nada lo detiene, el árbol sigue dividiendo hasta que cada hoja es **pura**.
+
+- Error de entrenamiento: **`r pct(e_grande[1])`**.
+- Error en datos nuevos: **`r pct(e_grande[2])`**.
+- Los rectángulos pequeños rodean a **uno o dos casos**. Son ruido memorizado: **sobreajuste**.
+:::
+::::
+
+¿Y si paramos antes? Una división que aporta poco puede **abrir paso** a otra útil.
+
+\nota{Datos simulados: los mismos de la semana 7. 200 casos para entrenar y 4000 nuevos.}
+
+::: notes
+Es el mismo panel de k = 1 de la semana 7: islas alrededor de casos sueltos. Sobre parar antes: recordar el ejemplo del presidente y el Congreso, donde la primera división no mejoraba nada y la segunda lo resolvía todo. También se puede fijar un mínimo de casos por hoja o una profundidad máxima. Son frenos útiles y sencillos, pero la poda suele preferirse.
+:::
+
+## La poda: penalizar cada hoja
+
+Dejamos crecer un árbol grande y luego quitamos las ramas que aportan poco (***pruning***). Para decidir cuáles, buscamos reducir **dos cosas a la vez**:
+
+\vspace{-3mm}
+
+$$
+\underbrace{\text{RSS}}_{\text{error}} \;+\; \alpha \times \underbrace{\text{número de hojas}}_{\text{complejidad}}
+$$
+
+- $\alpha$ (alfa) es la **penalidad por cada hoja**. Lo elegimos nosotros.
+- **Mayor $\alpha$, mayor penalidad:** quedan menos hojas y el árbol es más simple.
+- Con $\alpha = 0$ no hay penalidad: se queda el **árbol grande**.
+- Es la idea de $\lambda$: allí penalizábamos el **tamaño de los coeficientes**; aquí, el **número de hojas**.
+
+\nota{James et al. (2021), cap. 8. En clasificación, el error ya no es el RSS.}
+
+::: notes
+Una rama se queda solo si reduce el error más de lo que suma su penalidad. El libro la llama cost complexity pruning o weakest link pruning. En R, el paquete rpart usa cp, que es alfa dividido entre el error del árbol sin divisiones: por eso no tiene unidad, y con cp = 1 no queda ninguna división. La dirección es la misma: más alfa o más cp, árbol más simple. Va en el sentido de lambda y al revés que la C del software en SVM. Cuidado en R: el alpha de glmnet es otra cosa, elige entre Ridge y LASSO.
+:::
+
+## La penalidad con números
+
+```{r}
+#| include: false
+# Subárboles del ejemplo de los seis países (regresión)
+m_p <- arbol(aprobacion ~ desempleo + anios, paises, xval = 0)
+n_h <- m_p$cptable[, "nsplit"] + 1
+rss_h <- m_p$cptable[, "rel error"] * rss(paises$aprobacion)
+stopifnot(all(n_h == c(1, 2, 3, 4, 6)), all.equal(unname(rss_h), c(rss(paises$aprobacion), 53, 17, 9, 0)))
+fila_alfa <- function(a) {
+  v <- rss_h + a * n_h; s <- format(round(v), trim = TRUE); s[which.min(v)] <- paste0("**", s[which.min(v)], "**")
+  paste0("| $\\alpha = ", a, "$ | ", paste(s, collapse = " | "), " |")
+}
+```
+
+Volvamos a los seis países. Con cada árbol calculamos $\text{RSS} + \alpha \times \text{hojas}$:
+
+| | **1 hoja** | **2 hojas** | **3 hojas** | **4 hojas** | **6 hojas** |
+|:---------------|:---------|:---------|:---------|:---------|:---------|
+`r paste(sapply(c(0, 10, 50), fila_alfa), collapse = "\n")`
+
+\vspace{-2mm}
+
+- **$\alpha = 0$:** gana el de 6 hojas, una por país. Es solo el RSS: **memoriza**.
+- **$\alpha = 10$:** gana el de **3 hojas**. La cuarta reduce el RSS en 8, menos que 10.
+- **$\alpha = 50$:** gana el de **2 hojas**. La tercera reduce el RSS en 36, menos que 50.
+
+Cada $\alpha$ deja **un árbol**. ¿Cuál conviene?
+
+\nota{Datos ilustrativos. En negrita, el menor valor de cada fila.}
+
+::: notes
+Calcular juntos una celda: 3 hojas con alfa 10 es 17 más 30, 47. No aparece un árbol de 5 hojas porque la poda nunca se detiene ahí: las dos últimas divisiones aportan lo mismo (4,5 cada una) y salen juntas.
+:::
+
+## ¿Cómo escogemos $\alpha$?
+
+```{r}
+#| include: false
+# Validación cruzada de 10 grupos, repetida 50 veces para que la curva sea más estable
+set.seed(2027)
+con_cv <- replicate(50, arbol(y ~ x1 + x2, entrena, xval = 10)$cptable, simplify = FALSE)
+base <- min(table(entrena$y)) / nrow(entrena)          # error de predecir siempre la clase más frecuente
+curva <- data.frame(h = con_cv[[1]][, "nsplit"] + 1, cp = con_cv[[1]][, "CP"], ent = con_cv[[1]][, "rel error"] * base,
+                    cv = rowMeans(sapply(con_cv, function(t) t[, "xerror"])) * base)
+mejor <- which.min(curva$cv)
+podado <- prune(grande, cp = curva$cp[mejor])
+stopifnot(hojas(podado) == curva$h[mejor])
+```
+
+```{r}
+#| fig-width: 7.8
+#| fig-height: 1.95
+series <- c("Entrenamiento", "Validación cruzada")
+d <- data.frame(h = rep(curva$h, 2), e = 100 * c(curva$ent, curva$cv), serie = rep(series, each = nrow(curva)))
+ggplot(d, aes(h, e, colour = serie)) +
+  geom_vline(xintercept = curva$h[mejor], colour = naranja, linetype = "dotted") +
+  geom_line(aes(linetype = serie), linewidth = 0.8) + geom_point(size = 1.6) +
+  annotate("text", x = c(12, 12), y = c(3, 27), label = series, hjust = c(1, 0), family = "serif", size = 3.7) +
+  annotate("text", x = c(1, 39), y = 54, label = c("Mayor penalidad: más simple", "Menor penalidad: más complejo"),
+           hjust = c(0, 1), family = "serif", size = 3.7, colour = gris) +
+  scale_colour_manual(values = c(celeste, azul)) + scale_linetype_manual(values = c("22", "solid")) +
+  scale_x_log10(breaks = curva$h) + scale_y_continuous(limits = c(0, 56)) +
+  labs(x = "Número de hojas", y = "% mal clasificado")
+```
+
+- Como con $\lambda$ y con $k$: **validación cruzada** para buscar **el fondo** de la curva.
+- El fondo está en **`r curva$h[mejor]` hojas**: con ese $\alpha$ podamos el árbol completo.
+- El error final se reporta con el set de **evaluación**.
+
+\nota{Datos simulados: los mismos 200 casos. 10 grupos, promedio de 50 repeticiones.}
+
+::: notes
+Ahora la complejidad crece hacia la derecha, como en la semana 4. El árbol completo es el que usa todos los datos de entrenamiento. En cada ronda se hace crecer y se poda un árbol nuevo sin mirar el grupo que quedó fuera. El valor de cp que corresponde a este árbol es `r dec(curva$cp[mejor], 3)`. Los árboles vecinos dan un error muy parecido, así que no hay que tomar el número como exacto. Si varios empatan, se suele preferir el más simple, como en la semana 5. Si hay conglomerados o colegios, los grupos de la validación cruzada los mantienen completos.
+:::
+
+## El árbol podado frente a la semana 7
+
+```{r}
+#| include: false
+logistica <- glm(y == "A" ~ x1 + x2, data = entrena, family = binomial)
+pred_log  <- function(d) factor(ifelse(predict(logistica, d) > 0, "A", "B"), levels = c("A", "B"))
+pred_knn  <- function(d) knn(entrena[vars], d[vars], entrena$y, 15)
+modelos   <- list(pred_log, function(d) clase(podado, d), pred_knn)
+set.seed(2027)
+e_mod <- sapply(modelos, function(f) c(error(f(entrena), entrena), error(f(nuevos), nuevos)))
+```
+
+```{r}
+#| fig-width: 7.6
+#| fig-height: 1.9
+set.seed(2027)
+zonas(lapply(modelos, function(f) f(malla)), con_error(c("Logística", paste("Árbol:", hojas(podado), "hojas"), "kNN: k = 15"), e_mod)) +
+  labs(x = NULL, y = NULL)
+```
+
+- Podar bajó el error en datos nuevos de **`r pct(e_grande[2])` a `r pct(e_mod[2, 2])`**.
+- El árbol imita la curva con **escalones**: supera a la recta, pero aquí no a kNN.
+- Ninguno gana siempre. Los **comparamos** con los mismos datos.
+
+\nota{Datos simulados: los mismos de la semana 7. Se muestra el \% de casos mal clasificados.}
+
+::: notes
+Preguntar qué forma de frontera le conviene a un árbol: una hecha de líneas horizontales y verticales. Una diagonal le exige muchos escalones. La diferencia entre el árbol y kNN es pequeña y con otra muestra podría cambiar.
+:::
+
+## La inestabilidad: casi los mismos datos, otro árbol
+
+```{r}
+#| include: false
+# Otras 200 obras. El monto y el plazo se parecen mucho: ambos reflejan el tamaño de la obra
+simular_tamano <- function(n) {
+  z <- rnorm(n)
+  data.frame(monto = pmax(0.5, 10 + 4 * z + rnorm(n, sd = 1.8)), plazo = pmax(1, 14 + 5 * z + rnorm(n, sd = 2.25)),
+             horas = pmin(12, pmax(0, 6 + 1.5 * z + rnorm(n, sd = 2.6))), retraso = pmax(0, 9 + 4 * z + rnorm(n, sd = 3.5)))
+}
+f3 <- retraso ~ monto + plazo + horas
+crecer <- function(d) arbol(f3, d, cp = 0.02, minimo = 10, maxdepth = 2, xval = 0)
+raiz <- function(m) as.character(m$frame$var[1])
+# Para el dibujo: una muestra en la que la raíz sí cambia al quitar 10 obras
+set.seed(2031)
+base200 <- simular_tamano(200)
+original <- crecer(base200)
+repeat { distinto <- crecer(base200[-sample(200, 10), ]); if (raiz(distinto) != raiz(original)) break }
+# Qué tan seguido pasa: 300 muestras de 200 obras, sin escoger ninguna
+set.seed(2027)
+otras <- simular_tamano(1000)
+preguntas <- function(m) paste(m$frame$var, collapse = " ")
+comparar <- function(a, b) {
+  m1 <- crecer(a); m2 <- crecer(b)
+  c(raiz = raiz(m1) != raiz(m2), alguna = preguntas(m1) != preguntas(m2),
+    arbol = mean(abs(predict(m1, otras) - predict(m2, otras))),
+    ols = mean(abs(predict(lm(f3, a), otras) - predict(lm(f3, b), otras))))
+}
+quitar10 <- rowMeans(replicate(300, { a <- simular_tamano(200); comparar(a, a[-sample(200, 10), ]) }))
+muestra2 <- rowMeans(replicate(300, comparar(simular_tamano(200), simular_tamano(200))))
+```
+
+:::: {.columns .onlytextwidth}
+::: {.column width="58%"}
+```{r}
+#| fig-width: 4.7
+#| fig-height: 1.5
+dib2 <- function(m, t) dibujar(m, preg_obra, function(f) dec(f$yval, 1), tam = 3.5) + ggtitle(t)
+dib2(original, "Con las 200 obras")
+```
+
+```{r}
+#| fig-width: 4.7
+#| fig-height: 1.5
+dib2(distinto, "Sin 10 de esas obras")
+```
+:::
+
+::: {.column width="39%"}
+Quitamos **10 de 200** obras al azar y volvemos a entrenar.
+
+- Cambia **la primera pregunta**: de `r tolower(nombre[raiz(original)])` a `r tolower(nombre[raiz(distinto)])`.
+- También cambian los **cortes** y las **predicciones**.
+- ¿Cuál de los dos presentarían como «lo que predice el retraso»?
+:::
+::::
+
+\nota{Datos simulados. Hojas: meses de retraso predichos. Se eligió un caso en el que cambia la raíz.}
+
+::: notes
+Dejar un minuto para que comparen los dos árboles. No hay truco: las 190 obras que quedan son las mismas. La siguiente diapositiva dice qué tan seguido ocurre. Elegimos esta muestra porque el cambio se ve bien; no siempre ocurre. Montgomery y Olivella (2018, p. 733) señalan esta sensibilidad a pequeños cambios en las observaciones.
+:::
+
+## ¿Qué tan seguido pasa? ¿Por qué?
+
+Repetimos la comparación con 300 muestras de 200 obras, **sin escoger** ninguna:
+
+| **¿Qué cambia entre los dos árboles?** | **Sin 10 obras** | **Con otras 200** |
+|:-----------------------------------------|:----------------|:----------------|
+| La primera variable | `r pct(quitar10["raiz"])` | `r pct(muestra2["raiz"])` |
+| Al menos una de las variables | `r pct(quitar10["alguna"])` | `r pct(muestra2["alguna"])` |
+| Predicción de una misma obra: árbol | `r dec(quitar10["arbol"], 1)` meses | **`r dec(muestra2["arbol"], 1)` meses** |
+| Predicción de una misma obra: OLS | `r dec(quitar10["ols"], 1)` meses | `r dec(muestra2["ols"], 1)` meses |
+
+\vspace{-2mm}
+
+- Monto y plazo **se parecen mucho**. Unas pocas obras deciden cuál gana.
+- Una división distinta arriba **puede cambiar todas** las de abajo.
+- Es **varianza alta**: el modelo depende demasiado de la muestra que nos tocó.
+
+\nota{Datos simulados. \% de repeticiones y cambio promedio en 1000 obras nuevas.}
+
+::: notes
+Diapositiva clave: es el problema que motiva la semana 11. Conectar con la semana 5: allí las variables parecidas volvían inestables los coeficientes; aquí vuelven inestable la estructura del árbol. Podar ayuda porque deja menos divisiones, pero no lo elimina: estos árboles ya son pequeños, con cuatro hojas como máximo. Un matiz: aquí la relación simulada es una recta, lo que favorece a OLS. Preguntar: si un ministerio publicara este árbol como regla, ¿qué pasaría al actualizar los datos cada año?
+:::
+
+## Leer un árbol no es explicar
+
+Que un árbol se lea fácil invita a dos confusiones:
+
+| **Lo que parece decir** | **Lo que sí dice** |
+|:--------------------------|:---------------------------------------------------------|
+| Está en la raíz: **es la causa** | Fue la división que más redujo el error **en esta muestra** |
+| No aparece: **no importa** | Quizá otra variable parecida **ocupó su lugar** |
+
+\medskip
+
+- Dividir una obra grande en dos pequeñas **no garantiza** menos retraso.
+- Con otra muestra, el plazo pudo estar en la raíz y el monto, fuera.
+
+El árbol dice **cómo llega a su predicción**, no **por qué ocurre** el retraso.
+
+\nota{Obras simuladas. Sobre predecir y causar: Montgomery y Olivella (2018), p. 743.}
+
+::: notes
+Retoma la semana 5: que LASSO elija una variable no la convierte en causa. Recordar el empate de los seis países: desempleo < 9,5 y años < 4,5 separaban igual, y el árbol mostró solo una. Tampoco hay que leer el valor del corte como un umbral real: que el árbol corte en cierto monto no significa que algo cambie justo ahí. En la semana 11 volveremos a esto con Funk et al. (2022), que buscan un punto de quiebre en la representación de las mujeres.
+:::
+
+## ¿Cuándo conviene un árbol?
+
+| **Criterio** | **Un árbol de decisión** |
+|:----------------------|:------------------------------------------------------------|
+| Comunicar | Se sigue pregunta por pregunta, sin fórmulas |
+| Escalas | **No** hay que estandarizar, a diferencia de kNN y SVM |
+| Categorías | Las usa directamente |
+| Interacciones y saltos | Puede encontrarlos sin que los indiquemos |
+| Relaciones rectas | Las aproxima con escalones: OLS suele hacerlo mejor |
+| Estabilidad | **Baja:** pocos casos distintos dan otro árbol |
+| Predicción | Suele quedar por debajo de otros métodos |
+
+\medskip
+
+¿Por qué no estandarizar? Porque el corte solo usa **el orden** de los casos.
+
+\nota{Resumen de la clase. James et al. (2021), cap. 8; Montgomery y Olivella (2018), pp. 731--733.}
+
+::: notes
+Sirve como primer modelo y para explorar interacciones. En una política pública, poder explicar la regla es valioso: a una entidad se le puede decir por qué su obra fue priorizada. Pero hay que decir también que otra muestra daría otra regla. Un árbol muy grande deja de ser fácil de leer.
+:::
+
+## Para cerrar
+
+- Un árbol divide los datos con **preguntas sucesivas**. Predice el promedio o la clase más frecuente de cada hoja.
+- Elige cada división con el **RSS** o con el **Gini**, sin mirar hacia adelante.
+- Sin límite, **memoriza**. La **poda** penaliza cada hoja, y $\alpha$ se elige con validación cruzada.
+- Encuentra **interacciones** y es fácil de leer, pero leer **no es explicar**.
+- Es **inestable**: unos pocos casos distintos pueden dar otro árbol.
+
+\definicion{Para la próxima semana}{Si un solo árbol cambia tanto con los datos, ¿qué pasa si combinamos muchos?}
+
+\nota{Lecturas: James et al. (2021), cap. 8; Funk et al. (2022).}
+
+::: notes
+Solo anunciar los nombres: bagging, random forest y boosting. No explicarlos todavía.
+:::
